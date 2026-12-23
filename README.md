@@ -1,59 +1,73 @@
-# RC-tod-nx — *Ratchet & Clank: Tools of Destruction* (Nintendo Switch Port)
+<div align="center">
+  <h1>RC-tod-nx</h1>
+  <p><strong>An experimental native Nintendo Switch port of <em>Ratchet &amp; Clank: Tools of Destruction</em> (PS3), built via static recompilation.</strong></p>
 
-> **Status: Active Work In Progress (WIP)** — We are actively developing and testing this port. It is **not** a finished release yet; 3D in-game gameplay (Metropolis) is currently being verified on non-Ryujinx/real Switch hardware before any public release.
+  <p>
+    <img src="https://img.shields.io/badge/status-Work%20in%20Progress-f59e0b?style=flat-square" alt="Status" />
+    <img src="https://img.shields.io/badge/platform-Nintendo%20Switch%20(ARM64)-e60012?style=flat-square" alt="Nintendo Switch" />
+    <img src="https://img.shields.io/badge/renderer-OpenGL%204.3%20Core-3b82f6?style=flat-square" alt="OpenGL 4.3" />
+    <img src="https://img.shields.io/badge/title-BCES00052%20(EU%20v1.00)-6366f1?style=flat-square" alt="BCES00052" />
+    <a href="https://github.com/R3nno/RC-tod-nx/stargazers"><img src="https://img.shields.io/github/stars/R3nno/RC-tod-nx?style=flat-square" alt="Stars" /></a>
+  </p>
 
-A native **Nintendo Switch** (`devkitA64` / `libnx` ARM64) static recompilation port of *Ratchet & Clank: Tools of Destruction* (EU `BCES00052` v1.00), built on top of [`Re-TeRo17/ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) and [`sp00nznet/ps3recomp`](https://github.com/sp00nznet/ps3recomp).
-
-> **Legal Notice:** This repository contains **zero** copyrighted game assets, binaries, keys, `EBOOT.BIN`/`EBOOT.ELF`, `.psarc` archives, or lifted game code. You must supply your own legally dumped copy of *Ratchet & Clank: Tools of Destruction* (`BCES00052`).
-
----
-
-## Current Progress
-
-### Working & Verified
-- **ARM64 Cross-Compilation (`devkitA64` GCC 16.1 + `libnx`):** Full `ps3recomp_runtime` + 12 lifted PPU chunks (32,170 functions) + 24 lifted SPU modules compiled to a 60.2 MB Nintendo Switch `.nro` (`-O2 -mcpu=cortex-a57` for runtime/GPU/SPU, `-Os` for lifted PPU chunks).
-- **1.44 GB Sparse PS3 Virtual Memory (`switch/switch_vm.c`):** Reserves a sparse PS3 address space in Horizon OS `StackRegion` (`0` `InvalidMemoryRegion` errors), relocates RSX Local VRAM to `0x30000000`, and transparently remaps PS3 Raw SPU MMIO (`0xE0000000` -> `0x50000000`).
-- **Native Switch OpenGL 4.3 Core / EGL RSX Backend (`switch/rsx_gl_backend.c`, `switch/switch_egl.c`):**
-  - Real **NV40 Vertex Programs -> GLSL 430** (`switch/rsx_vp_glsl.c`) with 512-slot VP constant UBO.
-  - Real **NV40 Fragment Programs -> GLSL 430** (`switch/rsx_fp_glsl.c`) with 16 texture units, `UNNORM` scaling, `OP_KIL`, MRT, and predicated writes.
-  - Offscreen **FBO Render Targets** with zero-copy GPU texture binding, **256-entry GPU Texture Cache**, hardware **DXT1/3/5**, and full RSX immediate-mode vertex support (`0x1880`, `0x1900`, `0x1940`, `0x1C00`).
-- **Switch Audio & Controller:**
-  - Native Switch `AudioRenderer REV4` via SDL2 (`AUDIO_S16SYS`, 480-sample buffer, monotonic pacing at 187.5 blocks/s, 0 underruns).
-  - Switch Pro Controller / Joy-Con input via `cellPad`.
-- **Game Boot & Frontend:**
-  - Full-color **Title Screen** (animated Metropolis background video + logo + crisp readable `Press the START button` & `NEW GAME | LOAD | DELETE | OPTIONS`).
-  - Savegame loading (`cellSaveData` / `GAME.SAV`), native ARM64 `zlib` decompression of **248.9 MB** Metropolis `.psarc` archives (0 errors), and live Switch `pthread` Raw SPUs (`igcollspu` #111 + `igCollBroadSpu` #110).
-
-### In Progress / Known Limitations
-- **3D Metropolis Gameplay Verification:** Level loading, collision SPUs (`igcollspu`/`igCollBroadSpu`), and Lua scripts all start cleanly; testing in Ryujinx 1.4.0 currently hits Ryujinx's own `.NET ARMeilleure` JIT cache expansion crash (`512 MB -> 768 MB`, `0x80131506`) due to the 60 MB static-recomp binary size. Next step is verifying 3D Metropolis directly on **real Nintendo Switch hardware** / Dynarmic-based emulators.
-- **Bink FMV Performance:** 1280x720 Bink videos decode in software on lifted PPU code (heavy under emulator JIT).
-- **Planet Load Caching:** Planned SD-card PSARC read-buffering & larger texture cache utilizing remaining Switch RAM.
+  <p>
+    <a href="#what-works-right-now-wip">What works</a> ·
+    <a href="#the-stack">The stack</a> ·
+    <a href="#legal--bring-your-own-files">Your game files</a> ·
+    <a href="#planned">Planned</a> ·
+    <a href="switch/PROGRESS.md">Dev Log</a>
+  </p>
+</div>
 
 ---
 
-## Repository Structure
+*Ratchet & Clank: Tools of Destruction* was literally my very first game and holds a ton of great memories for me. After seeing what's now possible with PS3 static recompilation ([`ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) and [`ps3recomp`](https://github.com/sp00nznet/ps3recomp)), I wanted to see how far we could push a native **Nintendo Switch** port (`devkitA64` / `libnx`).
+
+Right now this repo is **very much a Work in Progress** — I'm sharing it early so people can follow along, check the code, or help test, **not** as a finished release. I don't want to put out a half-baked port before 3D gameplay is properly tested and playable.
+
+## What works right now (WIP)
+
+- **Boots into the full game on Switch ARM64:** All 12 lifted PPU chunks (32,170 functions) and 24 lifted SPU modules cross-compile cleanly with `devkitA64` + `libnx` into a ~60 MB `.nro` binary.
+- **Full-color Title Screen & Main Menu:** The animated Metropolis background video, *Tools of Destruction* logo, `Press the START button`, and `NEW GAME | LOAD | DELETE | OPTIONS` all render in full color on the Switch GPU.
+- **Native OpenGL 4.3 Core / EGL Backend (`switch/rsx_gl_backend.c`):**
+  - Translates real PS3 **NV40 Vertex Programs** (`rsx_vp_glsl.c`) and **NV40 Fragment Programs** (`rsx_fp_glsl.c`) to GLSL 430 on the fly.
+  - Offscreen FBO render targets, a 256-entry GPU texture cache, hardware DXT1/3/5 compression, and RSX immediate-mode vertices.
+- **Switch Audio & Controls:** Live sound through Horizon OS `AudioRenderer REV4` (SDL2, 187.5 blocks/s, 0 underruns) and Switch Pro Controller / Joy-Con support via `cellPad`.
+- **1.44 GB Sparse PS3 Memory Map (`switch/switch_vm.c`):** Cleanly maps PS3 Main RAM, RSX IO, RSX VRAM (`0x30000000`), and Raw SPU MMIO (`0xE0000000` -> `0x50000000`) inside Horizon OS with zero `InvalidMemoryRegion` errors.
+- **Save Loading & Metropolis Level Load:** Savegames (`GAME.SAV`) load cleanly, 248.9 MB of Metropolis `.psarc` data decompresses natively on ARM64 `zlib` with 0 errors, and both Metropolis collision SPUs (`igcollspu` & `igCollBroadSpu`) spin up on Switch threads.
+
+### What's holding us up right now
+- **3D Metropolis verification:** Everything loads all the way into Metropolis (assets, collision SPUs, Lua scripts), but testing on PC in Ryujinx 1.4.0 hits a Ryujinx `.NET ARMeilleure` JIT-cache crash once its x86 JIT cache grows past 512 MB. Next step is verifying 3D Metropolis directly on **real modded Switch hardware** or a Dynarmic-based emulator.
+- **Bink FMV speed in emulators:** The 1280x720 Bink videos decode in software on lifted PPU code, which runs slow under Ryujinx's JIT (~3–6 FPS on menus/cutscenes, while non-FMV rendering hits 58–60 FPS).
+
+## The stack
+
+- **Toolchain:** `devkitPro` / `devkitA64` (GCC 16.1, ARM64 Cortex-A57) + `libnx`
+- **Graphics:** Native Switch EGL 1.4 + OpenGL 4.3 Core (Mesa `nouveau`)
+- **Audio & Input:** `switch-sdl2` (`AudioRenderer REV4` + `GameController`)
+- **Recomp Base:** [`Re-TeRo17/ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) & [`sp00nznet/ps3recomp`](https://github.com/sp00nznet/ps3recomp)
+
+## What's in this repository
 
 ```text
 RC-tod-nx/
-├── switch/                     # Nintendo Switch port source code
-│   ├── CMakeLists.txt          # devkitA64 / libnx Switch CMake build
-│   ├── build_switch.sh         # One-command MSYS2/devkitPro build script
-│   ├── tod_main.cpp            # Switch runner, VM pre-commit, 60 Hz GCM clock, audio pre-open
-│   ├── switch_vm.c             # 1.44 GB sparse PS3 VM in Horizon OS StackRegion
-│   ├── switch_egl.c            # Native Switch EGL 1.4 / OpenGL 4.3 Core context
-│   ├── rsx_gl_backend.c        # Hardware OpenGL 4.3 RSX backend + FBOs + 256-entry tex cache
-│   ├── rsx_vp_glsl.c           # NV40 Vertex Program HLSL -> GLSL 430 translator
-│   ├── rsx_fp_glsl.c           # NV40 Fragment Program HLSL -> GLSL 430 translator
-│   ├── switch_stubs.c          # Switch platform stubs + atomic BE GCM label writes
-│   ├── compat/                 # POSIX / ARM64 NEON compatibility shims for newlib/devkitA64
-│   └── PROGRESS.md             # Detailed milestone-by-milestone engineering log
+├── switch/                     # Nintendo Switch port code (EGL/GL4.3, NV40 VP/FP -> GLSL, sparse VM, compat shims)
+│   └── PROGRESS.md             # Full milestone-by-milestone dev log
 └── patches/
-    └── ps3recomp-switch.patch  # Clean #ifdef __SWITCH__ patches for ps3recomp runtime
+    └── ps3recomp-switch.patch  # Clean #ifdef __SWITCH__ patches for the ps3recomp runtime
 ```
 
----
+## Legal / bring your own files
 
-## Credits
-- [`Re-TeRo17/ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) — Reference Ratchet & Clank: ToD static recompilation project
-- [`sp00nznet/ps3recomp`](https://github.com/sp00nznet/ps3recomp) — PS3 static recompiler, PPU/SPU lifters, NV40 decompilers, and HLE runtime
-- `devkitPro` / `libnx` / Mesa `nouveau` — Nintendo Switch homebrew toolchain & OpenGL stack
+This repository contains **zero** copyrighted game files — no `EBOOT.BIN`/`EBOOT.ELF`, no `.psarc` archives, no `.bik` movies, no PS3 keys, and no lifted game binaries. To build or run this, you need your own legally dumped copy of *Ratchet & Clank: Tools of Destruction* (`BCES00052`).
+
+## Planned
+
+- Verify and tune full **3D Metropolis gameplay** on real Nintendo Switch hardware (and/or Dynarmic emulators)
+- Use remaining Switch RAM for faster SD-card `.psarc` read caching & a larger GPU texture cache to cut down planet loading times
+- Performance & shader tuning to get gameplay running as smoothly as possible
+- Step-by-step build instructions once in-game playability is solid
+
+## Project
+
+This project is built by me with the guidance of AI (Google Antigravity), building on the awesome work of [`Re-TeRo17/ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) and [`sp00nznet/ps3recomp`](https://github.com/sp00nznet/ps3recomp).
