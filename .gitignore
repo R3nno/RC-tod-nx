@@ -1,0 +1,23 @@
+# Never commit copyrighted game assets, dumps, keys, or lifted binaries!
+game/
+build/
+ref/
+EBOOT.BIN
+EBOOT.ELF
+*.psarc
+*.bik
+*.pkg
+*.sfo
+*.SFO
+*.sav
+*.SAV
+*.nro
+*.elf
+*.nacp
+*.o
+*.a
+*.log
+*.glsl
+*.bmp
+ppu_recomp_*
+spu_recomp.*
