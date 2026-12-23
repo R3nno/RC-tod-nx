@@ -19,6 +19,10 @@
   </p>
 </div>
 
+<p align="center">
+  <img src="assets/preview.png" alt="RC-tod-nx Title Screen running on Nintendo Switch OpenGL 4.3" width="90%" />
+</p>
+
 ---
 
 *Ratchet & Clank: Tools of Destruction* was literally my very first game and holds a ton of great memories for me. After seeing what's now possible with PS3 static recompilation ([`ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) and [`ps3recomp`](https://github.com/sp00nznet/ps3recomp)), I wanted to see how far we could push a native **Nintendo Switch** port (`devkitA64` / `libnx`).
