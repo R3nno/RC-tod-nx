@@ -20,7 +20,8 @@
 </div>
 
 <p align="center">
-  <img src="assets/preview.png" alt="RC-tod-nx Title Screen running on Nintendo Switch OpenGL 4.3" width="90%" />
+  <img src="assets/preview.png" alt="RC-tod-nx Title Screen running on Nintendo Switch OpenGL 4.3" width="48%" />
+  <img src="assets/metropolis_3d.png" alt="Ratchet & Clank rendering in 3D Metropolis on Switch OpenGL 4.3" width="48%" />
 </p>
 
 ---
@@ -34,15 +35,17 @@ Right now this repo is **very much a Work in Progress** — I'm sharing it early
 - **Boots into the full game on Switch ARM64:** All 12 lifted PPU chunks (32,170 functions) and 24 lifted SPU modules cross-compile cleanly with `devkitA64` + `libnx` into a ~60 MB `.nro` binary.
 - **Full-color Title Screen & Main Menu:** The animated Metropolis background video, *Tools of Destruction* logo, `Press the START button`, and `NEW GAME | LOAD | DELETE | OPTIONS` all render in full color on the Switch GPU.
 - **Native OpenGL 4.3 Core / EGL Backend (`switch/rsx_gl_backend.c`):**
-  - Translates real PS3 **NV40 Vertex Programs** (`rsx_vp_glsl.c`) and **NV40 Fragment Programs** (`rsx_fp_glsl.c`) to GLSL 430 on the fly.
-  - Offscreen FBO render targets, a 256-entry GPU texture cache, hardware DXT1/3/5 compression, and RSX immediate-mode vertices.
+  - Translates real PS3 **NV40 Vertex Programs** (`rsx_vp_glsl.c`) and **NV40 Fragment Programs** (`rsx_fp_glsl.c`) to GLSL 430 on the fly (including MRT, shared GPU depth textures, and `VERTEX_DATA_BASE_OFFSET` / `BASE_INDEX`).
+  - Offscreen `GL_RGBA16F` HDR FBO render targets, a 1024-entry GPU texture cache, hardware DXT1/3/5 compression, batched `BEGIN/END` indexed drawing, and 128 MB ring-buffer VBOs.
+- **3D Metropolis Rendering (Early WIP!):**
+  - Savegames (`GAME.SAV`) load cleanly, 248.9 MB of Metropolis `.psarc` data decompresses natively on ARM64 `zlib` with 0 errors, and all 3 SPURS SPU threads run across Horizon OS cores (`0..2`).
+  - **First 3D frames in Metropolis now render!** Ratchet & Clank, Clank's pack/eyes, weapon, and the Metropolis platform all render in full 1280x720 3D via OpenGL 4.3 Core (tested in **Eden v0.2.1**).
 - **Switch Audio & Controls:** Live sound through Horizon OS `AudioRenderer REV4` (SDL2, 187.5 blocks/s, 0 underruns) and Switch Pro Controller / Joy-Con support via `cellPad`.
 - **1.44 GB Sparse PS3 Memory Map (`switch/switch_vm.c`):** Cleanly maps PS3 Main RAM, RSX IO, RSX VRAM (`0x30000000`), and Raw SPU MMIO (`0xE0000000` -> `0x50000000`) inside Horizon OS with zero `InvalidMemoryRegion` errors.
-- **Save Loading & Metropolis Level Load:** Savegames (`GAME.SAV`) load cleanly, 248.9 MB of Metropolis `.psarc` data decompresses natively on ARM64 `zlib` with 0 errors, and both Metropolis collision SPUs (`igcollspu` & `igCollBroadSpu`) spin up on Switch threads.
 
 ### What's holding us up right now
-- **3D Metropolis verification:** Everything loads all the way into Metropolis (assets, collision SPUs, Lua scripts), but testing on PC in Ryujinx 1.4.0 hits a Ryujinx `.NET ARMeilleure` JIT-cache crash once its x86 JIT cache grows past 512 MB. Next step is verifying 3D Metropolis directly on **real modded Switch hardware** or a Dynarmic-based emulator.
-- **Bink FMV speed in emulators:** The 1280x720 Bink videos decode in software on lifted PPU code, which runs slow under Ryujinx's JIT (~3–6 FPS on menus/cutscenes, while non-FMV rendering hits 58–60 FPS).
+- **Metropolis lighting & speed tuning:** Ratchet & Clank and the platform render cleanly in 3D, while distant Metropolis buildings/skybox lighting and per-frame vertex-fetch/GL-submit speed are still being tuned for smooth playable framerates on Switch hardware.
+- **Bink FMV speed in emulators:** The 1280x720 Bink videos decode in software on lifted PPU code, which runs slow under emulator JITs (~3–6 FPS on menus/cutscenes).
 
 ## The stack
 
