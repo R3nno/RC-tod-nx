@@ -537,7 +537,7 @@ index 3e46724a..be0b3222 100644
          ? cellGcmResolveLocated(0, off)   /* MAIN:  IO offset table          */
          : cellGcmResolveLocated(1, off)); /* LOCAL: VRAM, never the IO table */
 diff --git a/libs/video/rsx_vp_decompiler.c b/libs/video/rsx_vp_decompiler.c
-index e6038b81..da2ab3ba 100644
+index e6038b81..66ccb308 100644
 --- a/libs/video/rsx_vp_decompiler.c
 +++ b/libs/video/rsx_vp_decompiler.c
 @@ -331,6 +331,9 @@ static int rsx_vp_decompile_impl(
@@ -550,7 +550,28 @@ index e6038b81..da2ab3ba 100644
  
      /* Flow control (BRI/CAL/CLI/RET...). It carries no write mask, so it was
       * dropped and every block ran straight through: a lit shader that
-@@ -489,7 +492,20 @@ static int rsx_vp_decompile_impl(
+@@ -347,6 +350,9 @@ static int rsx_vp_decompile_impl(
+     static u8 leader[RSX_VP_MAX_INSTR + 1];
+     memset(leader, 0, sizeof leader);
+     int has_flow = 0;
++#ifdef __SWITCH__
++    int has_back_or_call = 0;
++#endif
+     {
+         u32 o2 = 0; int k = 0;
+         while (o2 + 16 <= max_bytes && k < RSX_VP_MAX_INSTR) {
+@@ -358,6 +364,10 @@ static int rsx_vp_decompile_impl(
+                 const u32 t = vp_branch_target(e0, e2, e3);
+                 if (t < RSX_VP_MAX_INSTR) leader[t] = 1;
+                 leader[k + 1] = 1;
++#ifdef __SWITCH__
++                if ((so != 0x08u && so != 0x09u && so != 0x11u) || t <= (u32)k)
++                    has_back_or_call = 1;
++#endif
+             }
+             k++; o2 += 16;
+             if (e3 & 1u) break;
+@@ -489,7 +499,20 @@ static int rsx_vp_decompile_impl(
                      emit_store_cc(&b, "o[%u]", dst_out & 15, m, &cc);
                  if (vec_result && dst_out != 0x1F && vmw && vec_op == 0x01 && !cc.test) {
                      unsigned k = 99; if (sscanf(A, "(r[%u]", &k) == 1 && k < 32 && minw[k]) outsatw[dst_out & 15] = 1; }
@@ -572,7 +593,38 @@ index e6038b81..da2ab3ba 100644
                  if (dst_tmp != 0x3F)
                      emit_store_cc(&b, "r[%u]", dst_tmp & 31, m, &cc);
                  if (cc_update)
-@@ -733,7 +749,11 @@ static int rsx_vp_decompile_impl(
+@@ -696,16 +719,30 @@ static int rsx_vp_decompile_impl(
+         static int s_cap = -1;
+         if (s_cap < 0) { const char* e = getenv("RSX_VP_FLOW_CAP"); s_cap = (e && atoi(e) > 0) ? atoi(e) : 16384; }
+         char head[160];
++#ifdef __SWITCH__
++        if (!has_back_or_call) {
++            emit(&o, "    int _pc = 0; int _cs[8]; int _csp = 0;\n");
++        } else {
++            snprintf(head, sizeof head, "    int _pc = 0; int _cs[8]; int _csp = 0;\n"
++                     "    [loop] for (int _it = 0; _it < %d && _pc >= 0; _it++) {\n", s_cap);
++            emit(&o, head);
++        }
++#else
+         snprintf(head, sizeof head, "    int _pc = 0; int _cs[8]; int _csp = 0;\n"
+                  "    [loop] for (int _it = 0; _it < %d && _pc >= 0; _it++) {\n", s_cap);
+         emit(&o, head);
++#endif
+         static int s_nlog = 0;
+         if (s_nlog < 64 && ++s_nlog)
+             fprintf(stderr, "[vp-flow] program with branches: %d instrs, %d unmodelled flow/vec ops, cap %d\n",
+                     instrs, n_flow_skipped, s_cap);
+     }
+     emit(&o, body);
++#ifdef __SWITCH__
++    if (has_flow && has_back_or_call) emit(&o, "    }\n");
++#else
+     if (has_flow) emit(&o, "    }\n");
++#endif
+ 
+     /* Output register map (see header comment): o0 = HPOS through the RSX
+      * viewport transform, o1/o2 = colors, o5.x = fog, o7..o14 = TEX0..7. */
+@@ -733,7 +770,11 @@ static int rsx_vp_decompile_impl(
      { static int s_satfog = -1; if (s_satfog < 0) { const char* e = getenv("RSX_VP_SAT_FOG"); s_satfog = !(e && e[0] == '0'); }
        if (s_satfog) for (unsigned t = 0; t < 8; t++) {
            const unsigned oi = 7 + t;

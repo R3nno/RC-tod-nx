@@ -112,6 +112,20 @@ typedef struct {
     int    valid;
 } GlTexSlot;
 
+#define GL_STATIC_VBO_VERTS 1572864u
+#define GL_STATIC_CACHE_SIZE 8192u
+
+typedef struct {
+    u32 ea0;
+    u32 stride0;
+    u32 span;
+    u32 fast_mask;
+    u64 sig0;
+    u64 sig1;
+    u32 vbo_base;
+    u32 valid;
+} GlStaticVboEntry;
+
 static struct {
     int                inited;
     u32                width;
@@ -126,6 +140,12 @@ static struct {
     GLuint             vao;
     GLuint             vbo;
     GLuint             ebo;
+    GLuint             static_vao;
+    GLuint             static_vbo;
+    size_t             static_vbo_pos;
+    GLuint             cur_vao;
+    s32                cached_base_vert;
+    GlStaticVboEntry   static_cache[GL_STATIC_CACHE_SIZE];
     GLuint             ubo_vp;
     GlShaderCacheEntry vs_cache[GL_SH_CACHE_SIZE];
     GlShaderCacheEntry fs_cache[GL_SH_CACHE_SIZE];
@@ -171,6 +191,10 @@ static struct {
     u32                prof_skip_v0;
     u32                prof_slow_verts;
     u32                prof_big_span;
+    u32                prof_f_mm;
+    u32                prof_f_prep;
+    u32                prof_f_emitv;
+    u32                prof_f_emite;
     size_t             vbo_pos;
     size_t             ebo_pos;
     u32                prof_rt_binds;
@@ -182,6 +206,9 @@ static struct {
     u32                last_depth_fn;
     int                last_depth_mk;
     u32                last_cmask;
+    int                last_cull_en;
+    u32                last_cull_mode;
+    u32                last_front_face;
     GLuint             last_prog;
     GLuint             last_bound_tex[16];
 } s_gl;
@@ -1156,6 +1183,13 @@ static void gl_apply_pipeline_state(const rsx_state* st)
     u32 dp_fn = st->depth_func;
     u32 cmask = st->color_mask;
 
+    int cu_en = st->cull_face_enable ? 1 : 0;
+    GLenum cu_mode = (st->cull_face == 0x0404u) ? GL_FRONT :
+                     (st->cull_face == 0x0408u) ? GL_FRONT_AND_BACK : GL_BACK;
+    int is_ccw = (st->front_face == 0x0901u);
+    if (!gl_is_display_buffer(st->surface_color_offset[0])) is_ccw = !is_ccw;
+    GLenum cu_front = is_ccw ? GL_CCW : GL_CW;
+
     if (!s_gl.gl_state_valid) {
         if (bl_en) {
             glEnable(GL_BLEND);
@@ -1174,7 +1208,13 @@ static void gl_apply_pipeline_state(const rsx_state* st)
             glDisable(GL_DEPTH_TEST);
         }
         glDepthMask(dp_mk ? GL_TRUE : GL_FALSE);
-        glDisable(GL_CULL_FACE);
+        if (cu_en) {
+            glEnable(GL_CULL_FACE);
+            glCullFace(cu_mode);
+            glFrontFace(cu_front);
+        } else {
+            glDisable(GL_CULL_FACE);
+        }
         glColorMask((cmask & 0x00FF0000u) ? GL_TRUE : GL_FALSE,
                     (cmask & 0x0000FF00u) ? GL_TRUE : GL_FALSE,
                     (cmask & 0x000000FFu) ? GL_TRUE : GL_FALSE,
@@ -1185,7 +1225,10 @@ static void gl_apply_pipeline_state(const rsx_state* st)
         s_gl.last_depth_en = dp_en;
         s_gl.last_depth_fn = dp_fn;
         s_gl.last_depth_mk = dp_mk;
-        s_gl.last_cmask    = cmask;
+        s_gl.last_cmask      = cmask;
+        s_gl.last_cull_en    = cu_en;
+        s_gl.last_cull_mode  = (u32)cu_mode;
+        s_gl.last_front_face = (u32)cu_front;
         s_gl.gl_state_valid = 1;
         return;
     }
@@ -1224,6 +1267,21 @@ static void gl_apply_pipeline_state(const rsx_state* st)
                     (cmask & 0x000000FFu) ? GL_TRUE : GL_FALSE,
                     (cmask & 0xFF000000u) ? GL_TRUE : GL_FALSE);
         s_gl.last_cmask = cmask;
+    }
+    if (cu_en != s_gl.last_cull_en) {
+        if (cu_en) glEnable(GL_CULL_FACE);
+        else       glDisable(GL_CULL_FACE);
+        s_gl.last_cull_en = cu_en;
+    }
+    if (cu_en) {
+        if ((u32)cu_mode != s_gl.last_cull_mode) {
+            glCullFace(cu_mode);
+            s_gl.last_cull_mode = (u32)cu_mode;
+        }
+        if ((u32)cu_front != s_gl.last_front_face) {
+            glFrontFace(cu_front);
+            s_gl.last_front_face = (u32)cu_front;
+        }
     }
 }
 
@@ -1321,9 +1379,24 @@ static inline void gl_emit_vert_fast(const rsx_state* st, const GlAttrFetchCtx* 
         float* dst = out->a[a];
         switch (ctx->type[a]) {
         case 2:
-        case 6:
             for (u32 k = 0; k < n; k++) dst[k] = gl_rd_bef(p + k * 4u);
             break;
+        case 6: {
+            u32 word;
+            memcpy(&word, p, 4);
+            word = __builtin_bswap32(word);
+            s32 x = (s32)(word & 0x7FFu);
+            s32 y = (s32)((word >> 11) & 0x7FFu);
+            s32 z = (s32)((word >> 22) & 0x3FFu);
+            if (x & 0x400) x -= 0x800;
+            if (y & 0x400) y -= 0x800;
+            if (z & 0x200) z -= 0x400;
+            dst[0] = (float)x * (1.0f / 1023.0f);
+            dst[1] = (float)y * (1.0f / 1023.0f);
+            dst[2] = (float)z * (1.0f / 511.0f);
+            dst[3] = 1.0f;
+            break;
+        }
         case 3:
             for (u32 k = 0; k < n; k++) dst[k] = gl_rd_half_be(p + k * 2u);
             break;
@@ -1448,18 +1521,31 @@ static void gl_submit_common(const rsx_state* st, size_t nverts, size_t nindices
     #define GL_VBO_RING_VERTS 524288u
     #define GL_EBO_RING_CAP   2097152u
     GLint base_vert = 0;
-    if (nverts <= GL_VBO_RING_VERTS) {
-        if (s_gl.vbo_pos + nverts > GL_VBO_RING_VERTS) {
-            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(GL_VBO_RING_VERTS * sizeof(GlFullVert)), NULL, GL_STREAM_DRAW);
-            s_gl.vbo_pos = 0;
+    if (s_gl.cached_base_vert >= 0) {
+        if (s_gl.cur_vao != s_gl.static_vao) {
+            glBindVertexArray(s_gl.static_vao);
+            s_gl.cur_vao = s_gl.static_vao;
         }
-        glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)(s_gl.vbo_pos * sizeof(GlFullVert)),
-                        (GLsizeiptr)(nverts * sizeof(GlFullVert)), s_gl.vbuf);
-        base_vert = (GLint)s_gl.vbo_pos;
-        s_gl.vbo_pos += nverts;
+        base_vert = (GLint)s_gl.cached_base_vert;
+        s_gl.cached_base_vert = -1;
     } else {
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nverts * sizeof(GlFullVert)), s_gl.vbuf, GL_STREAM_DRAW);
-        s_gl.vbo_pos = GL_VBO_RING_VERTS;
+        if (s_gl.cur_vao != s_gl.vao) {
+            glBindVertexArray(s_gl.vao);
+            s_gl.cur_vao = s_gl.vao;
+        }
+        if (nverts <= GL_VBO_RING_VERTS) {
+            if (s_gl.vbo_pos + nverts > GL_VBO_RING_VERTS) {
+                glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(GL_VBO_RING_VERTS * sizeof(GlFullVert)), NULL, GL_STREAM_DRAW);
+                s_gl.vbo_pos = 0;
+            }
+            glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)(s_gl.vbo_pos * sizeof(GlFullVert)),
+                            (GLsizeiptr)(nverts * sizeof(GlFullVert)), s_gl.vbuf);
+            base_vert = (GLint)s_gl.vbo_pos;
+            s_gl.vbo_pos += nverts;
+        } else {
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nverts * sizeof(GlFullVert)), s_gl.vbuf, GL_STREAM_DRAW);
+            s_gl.vbo_pos = GL_VBO_RING_VERTS;
+        }
     }
     if (nindices > 0) {
         if (nindices <= GL_EBO_RING_CAP) {
@@ -1782,16 +1868,66 @@ void rsx_gl_flush_indexed(void)
         if (idx > max_idx) max_idx = idx;
     }
     if (min_idx > max_idx) return;
+    u32 tf1 = SDL_GetTicks();
+    s_gl.prof_f_mm += (tf1 - tf0);
 
     u32 span = max_idx - min_idx + 1u;
     GlAttrFetchCtx fctx;
     gl_prepare_attr_ctx(st, min_idx, max_idx, &fctx);
+    u32 tf2 = SDL_GetTicks();
+    s_gl.prof_f_prep += (tf2 - tf1);
     if (span > 32768u) s_gl.prof_big_span++;
     if (span <= 32768u && gl_ensure_vbuf(span) && gl_ensure_ebuf(count * 3u)) {
         if (fctx.slow_mask) s_gl.prof_slow_verts += span;
-        for (u32 i = 0; i < span; i++) {
-            gl_emit_vert_fast(st, &fctx, min_idx + i, &s_gl.vbuf[i]);
+        s_gl.cached_base_vert = -1;
+        int vcache_hit = 0;
+        GlStaticVboEntry* vcent = NULL;
+        u32 vc_ea0 = 0; u64 vc_sig0 = 0, vc_sig1 = 0;
+        if (fctx.slow_mask == 0 && (fctx.fast_mask & 1u) && span >= 16u && span <= 8192u &&
+            fctx.stride[0] >= 8u && s_gl.static_vao) {
+            vc_ea0 = (u32)(fctx.base[0] - vm_base);
+            memcpy(&vc_sig0, fctx.base[0], 8);
+            memcpy(&vc_sig1, fctx.base[0] + (size_t)(span - 1u) * fctx.stride[0], 8);
+            vc_sig0 ^= ((u64)fctx.stride[0] << 32) ^ fctx.fast_mask;
+            vc_sig1 ^= (fctx.fast_mask & 2u) ? ((u64)(u32)(fctx.base[1] - vm_base) << 32) : 0ull;
+            u32 slot = (vc_ea0 ^ (span * 2654435761u) ^ (fctx.fast_mask * 31u)) & (GL_STATIC_CACHE_SIZE - 1u);
+            for (u32 p = 0; p < 4u; p++) {
+                GlStaticVboEntry* e = &s_gl.static_cache[(slot + p) & (GL_STATIC_CACHE_SIZE - 1u)];
+                if (e->valid && e->ea0 == vc_ea0 && e->stride0 == fctx.stride[0] &&
+                    e->span == span && e->fast_mask == fctx.fast_mask &&
+                    e->sig0 == vc_sig0 && e->sig1 == vc_sig1) {
+                    vcent = e;
+                    vcache_hit = 1;
+                    break;
+                }
+                if (!e->valid && !vcent) vcent = e;
+            }
         }
+        if (vcache_hit) {
+            s_gl.cached_base_vert = (s32)vcent->vbo_base;
+        } else {
+            for (u32 i = 0; i < span; i++) {
+                gl_emit_vert_fast(st, &fctx, min_idx + i, &s_gl.vbuf[i]);
+            }
+            if (vcent && !vcent->valid && s_gl.static_vbo_pos + span <= GL_STATIC_VBO_VERTS) {
+                glBindBuffer(GL_ARRAY_BUFFER, s_gl.static_vbo);
+                glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)(s_gl.static_vbo_pos * sizeof(GlFullVert)),
+                                (GLsizeiptr)(span * sizeof(GlFullVert)), s_gl.vbuf);
+                glBindBuffer(GL_ARRAY_BUFFER, s_gl.vbo);
+                vcent->ea0 = vc_ea0;
+                vcent->stride0 = fctx.stride[0];
+                vcent->span = span;
+                vcent->fast_mask = fctx.fast_mask;
+                vcent->sig0 = vc_sig0;
+                vcent->sig1 = vc_sig1;
+                vcent->vbo_base = (u32)s_gl.static_vbo_pos;
+                vcent->valid = 1;
+                s_gl.static_vbo_pos += span;
+                s_gl.cached_base_vert = (s32)vcent->vbo_base;
+            }
+        }
+        u32 tf3 = SDL_GetTicks();
+        s_gl.prof_f_emitv += (tf3 - tf2);
         size_t e_n = 0;
         #define EMIT_EIDX(a, b, c) do { \
             s_gl.ebuf[e_n++] = (a) - min_idx; \
@@ -2072,9 +2208,11 @@ static void gl_present(void* ud, u32 buffer_id)
     (void)ud; (void)buffer_id;
     if (!s_gl.inited) return;
     if (s_gl.prof_draws > 50 || s_gl.prof_submit_ms > 100 || s_gl.prof_tex_ms > 100) {
-        fprintf(stderr, "[GL-PROF] draws=%u verts=%u rt_binds=%u tex_up=%u(%ums) fetch=%ums submit=%ums skip_v0=%u slow_v=%u big_span=%u\n",
+        fprintf(stderr, "[GL-PROF] draws=%u verts=%u rt_binds=%u tex_up=%u(%ums) fetch=%ums(mm=%u,pr=%u,ev=%u) submit=%ums skip_v0=%u slow_v=%u big_span=%u\n",
                 s_gl.prof_draws, s_gl.prof_verts, s_gl.prof_rt_binds,
-                s_gl.prof_tex_uploads, s_gl.prof_tex_ms, s_gl.prof_fetch_ms, s_gl.prof_submit_ms, s_gl.prof_skip_v0,
+                s_gl.prof_tex_uploads, s_gl.prof_tex_ms, s_gl.prof_fetch_ms,
+                s_gl.prof_f_mm, s_gl.prof_f_prep, s_gl.prof_f_emitv,
+                s_gl.prof_submit_ms, s_gl.prof_skip_v0,
                 s_gl.prof_slow_verts, s_gl.prof_big_span);
         for (int top = 0; top < 3; top++) {
             int best = -1;
@@ -2099,6 +2237,7 @@ static void gl_present(void* ud, u32 buffer_id)
     }
     s_gl.prof_draws = s_gl.prof_verts = s_gl.prof_tex_uploads = s_gl.prof_skip_v0 = 0;
     s_gl.prof_slow_verts = s_gl.prof_big_span = 0;
+    s_gl.prof_f_mm = s_gl.prof_f_prep = s_gl.prof_f_emitv = s_gl.prof_f_emite = 0;
     s_gl.prof_tex_ms = s_gl.prof_fetch_ms = s_gl.prof_submit_ms = s_gl.prof_rt_binds = 0;
     s_gl.last_rt_valid = 0;
     s_gl.gl_state_valid = 0;
@@ -2194,6 +2333,25 @@ int rsx_gl_backend_init(u32 width, u32 height)
     for (GLuint a = 12; a < 16; a++) {
         glDisableVertexAttribArray(a);
     }
+
+    glGenVertexArrays(1, &s_gl.static_vao);
+    glBindVertexArray(s_gl.static_vao);
+    glGenBuffers(1, &s_gl.static_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, s_gl.static_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(GL_STATIC_VBO_VERTS * sizeof(GlFullVert)), NULL, GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s_gl.ebo);
+    for (GLuint a = 0; a < 12; a++) {
+        glEnableVertexAttribArray(a);
+        glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, sizeof(GlFullVert),
+                              (void*)(uintptr_t)(a * 4 * sizeof(float)));
+    }
+    for (GLuint a = 12; a < 16; a++) {
+        glDisableVertexAttribArray(a);
+    }
+    glBindVertexArray(s_gl.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, s_gl.vbo);
+    s_gl.cur_vao = s_gl.vao;
+    s_gl.cached_base_vert = -1;
 
     glGenBuffers(1, &s_gl.ubo_vp);
     glBindBuffer(GL_UNIFORM_BUFFER, s_gl.ubo_vp);
