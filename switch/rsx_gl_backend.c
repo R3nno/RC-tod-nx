@@ -34,7 +34,7 @@ extern char* rsx_fp_hlsl_to_glsl430(const u8* ucode, u32 max_bytes, u32 ctrl,
 extern uint8_t* vm_base;
 
 typedef struct {
-    float a[16][4];
+    float a[12][4];
 } GlFullVert;
 
 typedef struct {
@@ -169,6 +169,8 @@ static struct {
     u32                prof_fetch_ms;
     u32                prof_submit_ms;
     u32                prof_skip_v0;
+    u32                prof_slow_verts;
+    u32                prof_big_span;
     size_t             vbo_pos;
     size_t             ebo_pos;
     u32                prof_rt_binds;
@@ -1245,7 +1247,7 @@ static void gl_prepare_attr_ctx(const rsx_state* st, u32 min_vi, u32 max_vi, GlA
     if (!vm_base) return;
     u32 min_ei = ctx->min_ei;
     u32 max_ei = max_vi + ctx->base_idx;
-    for (int a = 0; a < 16; a++) {
+    for (int a = 0; a < 12; a++) {
         const rsx_vertex_attrib* va = &st->vertex_attribs[a];
         if (!va->enabled || va->stride == 0) continue;
         if (va->frequency <= 1 && va->type >= 1 && va->type <= 7) {
@@ -1268,6 +1270,44 @@ static void gl_prepare_attr_ctx(const rsx_state* st, u32 min_vi, u32 max_vi, GlA
     }
 }
 
+static inline float gl_rd_bef(const u8* p)
+{
+    u32 v;
+    memcpy(&v, p, 4);
+    v = __builtin_bswap32(v);
+    float f;
+    memcpy(&f, &v, 4);
+    return f;
+}
+
+static inline float gl_rd_half_be(const u8* p)
+{
+    u16 h;
+    memcpy(&h, p, 2);
+    h = __builtin_bswap16(h);
+    u32 s = ((u32)(h & 0x8000u)) << 16;
+    u32 e = (h >> 10) & 0x1Fu;
+    u32 m = h & 0x03FFu;
+    u32 out;
+    if (e == 0) {
+        if (m == 0) {
+            out = s;
+        } else {
+            e = 127 - 14;
+            while ((m & 0x0400u) == 0) { m <<= 1; e--; }
+            m &= 0x03FFu;
+            out = s | (e << 23) | (m << 13);
+        }
+    } else if (e == 31) {
+        out = s | 0x7F800000u | (m << 13);
+    } else {
+        out = s | ((e + (127 - 15)) << 23) | (m << 13);
+    }
+    float f;
+    memcpy(&f, &out, 4);
+    return f;
+}
+
 static inline void gl_emit_vert_fast(const rsx_state* st, const GlAttrFetchCtx* ctx, u32 idx, GlFullVert* out)
 {
     memcpy(out->a, st->vertex_data4f, sizeof(out->a));
@@ -1282,24 +1322,24 @@ static inline void gl_emit_vert_fast(const rsx_state* st, const GlAttrFetchCtx* 
         switch (ctx->type[a]) {
         case 2:
         case 6:
-            for (u32 k = 0; k < n; k++) dst[k] = rsx_rd_bef(p + k * 4u);
+            for (u32 k = 0; k < n; k++) dst[k] = gl_rd_bef(p + k * 4u);
             break;
         case 3:
-            for (u32 k = 0; k < n; k++) dst[k] = rsx_rd_half_be(p + k * 2u);
+            for (u32 k = 0; k < n; k++) dst[k] = gl_rd_half_be(p + k * 2u);
             break;
         case 4:
             for (u32 k = 0; k < n; k++) dst[k] = (float)p[k] * (1.0f / 255.0f);
             break;
         case 1:
             for (u32 k = 0; k < n; k++) {
-                s16 s = (s16)((p[k * 2u] << 8) | p[k * 2u + 1u]);
-                dst[k] = (float)s * (1.0f / 32767.0f);
+                u16 raw; memcpy(&raw, p + k * 2u, 2);
+                dst[k] = (float)(s16)__builtin_bswap16(raw) * (1.0f / 32767.0f);
             }
             break;
         case 5:
             for (u32 k = 0; k < n; k++) {
-                s16 s = (s16)((p[k * 2u] << 8) | p[k * 2u + 1u]);
-                dst[k] = (float)s;
+                u16 raw; memcpy(&raw, p + k * 2u, 2);
+                dst[k] = (float)(s16)__builtin_bswap16(raw);
             }
             break;
         case 7:
@@ -1746,7 +1786,9 @@ void rsx_gl_flush_indexed(void)
     u32 span = max_idx - min_idx + 1u;
     GlAttrFetchCtx fctx;
     gl_prepare_attr_ctx(st, min_idx, max_idx, &fctx);
+    if (span > 32768u) s_gl.prof_big_span++;
     if (span <= 32768u && gl_ensure_vbuf(span) && gl_ensure_ebuf(count * 3u)) {
+        if (fctx.slow_mask) s_gl.prof_slow_verts += span;
         for (u32 i = 0; i < span; i++) {
             gl_emit_vert_fast(st, &fctx, min_idx + i, &s_gl.vbuf[i]);
         }
@@ -1914,7 +1956,7 @@ static float rd_be_f32(const u8* p)
 
 static void gl_emit_inline_vert(const rsx_state* st, const u8* vptr, const u32 offsets[16], GlFullVert* out)
 {
-    for (int a = 0; a < 16; a++) {
+    for (int a = 0; a < 12; a++) {
         if (st->vertex_attribs[a].enabled && st->vertex_attribs[a].size > 0) {
             const u8* p = vptr + offsets[a];
             u32 sz = st->vertex_attribs[a].size;
@@ -2030,9 +2072,10 @@ static void gl_present(void* ud, u32 buffer_id)
     (void)ud; (void)buffer_id;
     if (!s_gl.inited) return;
     if (s_gl.prof_draws > 50 || s_gl.prof_submit_ms > 100 || s_gl.prof_tex_ms > 100) {
-        fprintf(stderr, "[GL-PROF] draws=%u verts=%u rt_binds=%u tex_up=%u(%ums) fetch=%ums submit=%ums skip_v0=%u\n",
+        fprintf(stderr, "[GL-PROF] draws=%u verts=%u rt_binds=%u tex_up=%u(%ums) fetch=%ums submit=%ums skip_v0=%u slow_v=%u big_span=%u\n",
                 s_gl.prof_draws, s_gl.prof_verts, s_gl.prof_rt_binds,
-                s_gl.prof_tex_uploads, s_gl.prof_tex_ms, s_gl.prof_fetch_ms, s_gl.prof_submit_ms, s_gl.prof_skip_v0);
+                s_gl.prof_tex_uploads, s_gl.prof_tex_ms, s_gl.prof_fetch_ms, s_gl.prof_submit_ms, s_gl.prof_skip_v0,
+                s_gl.prof_slow_verts, s_gl.prof_big_span);
         for (int top = 0; top < 3; top++) {
             int best = -1;
             for (int i = 0; i < GL_PROG_CACHE_SIZE; i++) {
@@ -2055,6 +2098,7 @@ static void gl_present(void* ud, u32 buffer_id)
         fflush(stderr);
     }
     s_gl.prof_draws = s_gl.prof_verts = s_gl.prof_tex_uploads = s_gl.prof_skip_v0 = 0;
+    s_gl.prof_slow_verts = s_gl.prof_big_span = 0;
     s_gl.prof_tex_ms = s_gl.prof_fetch_ms = s_gl.prof_submit_ms = s_gl.prof_rt_binds = 0;
     s_gl.last_rt_valid = 0;
     s_gl.gl_state_valid = 0;
@@ -2142,10 +2186,13 @@ int rsx_gl_backend_init(u32 width, u32 height)
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s_gl.ebo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(2097152u * sizeof(u32)), NULL, GL_STREAM_DRAW);
 
-    for (GLuint a = 0; a < 16; a++) {
+    for (GLuint a = 0; a < 12; a++) {
         glEnableVertexAttribArray(a);
         glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, sizeof(GlFullVert),
                               (void*)(uintptr_t)(a * 4 * sizeof(float)));
+    }
+    for (GLuint a = 12; a < 16; a++) {
+        glDisableVertexAttribArray(a);
     }
 
     glGenBuffers(1, &s_gl.ubo_vp);
