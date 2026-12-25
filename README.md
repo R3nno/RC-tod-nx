@@ -1,6 +1,6 @@
 <div align="center">
   <h1>RC-tod-nx</h1>
-  <p><strong>An experimental native Nintendo Switch port of <em>Ratchet &amp; Clank: Tools of Destruction</em> (PS3), built via static recompilation.</strong></p>
+  <p><strong>A native Nintendo Switch port of <em>Ratchet &amp; Clank: Tools of Destruction</em> (PS3), built with static recompilation.</strong></p>
 
   <p>
     <img src="https://img.shields.io/badge/status-Work%20in%20Progress-f59e0b?style=flat-square" alt="Status" />
@@ -11,42 +11,39 @@
   </p>
 
   <p>
-    <a href="#what-works-right-now-wip">What works</a> ·
+    <a href="#what-actually-works-right-now">What works</a> ·
     <a href="#the-stack">The stack</a> ·
     <a href="#legal--bring-your-own-files">Your game files</a> ·
-    <a href="#planned">Planned</a> ·
+    <a href="#next-up">Next up</a> ·
     <a href="switch/PROGRESS.md">Dev Log</a>
   </p>
 </div>
 
 <p align="center">
   <img src="assets/preview.png" alt="RC-tod-nx Title Screen running on Nintendo Switch OpenGL 4.3" width="32%" />
-  <img src="assets/metropolis_3d.png" alt="Ratchet & Clank rendering in 3D Metropolis on Switch OpenGL 4.3" width="32%" />
-  <img src="assets/metropolis_plaza.jpg" alt="Ratchet walking across sunlit Metropolis plaza on Switch OpenGL 4.3" width="32%" />
+  <img src="assets/metropolis_3d.png" alt="Ratchet & Clank in sunlit 3D Metropolis room with waterfall on Switch OpenGL 4.3" width="32%" />
+  <img src="assets/metropolis_plaza.jpg" alt="Ratchet & Clank in Metropolis outdoor plaza showing WIP polygon blob artifact on Switch OpenGL 4.3" width="32%" />
 </p>
 
 ---
 
-*Ratchet & Clank: Tools of Destruction* was literally my very first game and holds a ton of great memories for me. After seeing what's now possible with PS3 static recompilation ([`ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) and [`ps3recomp`](https://github.com/sp00nznet/ps3recomp)), I wanted to see how far we could push a native **Nintendo Switch** port (`devkitA64` / `libnx`).
+*Ratchet & Clank: Tools of Destruction* was literally the first game I ever played. Once I saw PS3 static recompilation actually becoming a thing ([`ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) and [`ps3recomp`](https://github.com/sp00nznet/ps3recomp)), I wanted to see if we could get the game running natively on **Nintendo Switch** (`devkitA64` / `libnx`).
 
-Right now this repo is **very much a Work in Progress** — I'm sharing it early so people can follow along, check the code, or help test, **not** as a finished release. I don't want to put out a half-baked port before 3D gameplay is properly tested and playable.
+Just to set expectations right away: this is **still very rough and very much WIP**. I'm sharing the code so people can follow the progress or poke around, not as a playable release yet. You can boot into the game and actually walk around Metropolis in 3D now, though there are still nasty geometry glitches and heavy framerate drops I'm hunting down.
 
-## What works right now (WIP)
+## What actually works right now
 
-- **Boots into the full game on Switch ARM64:** All 12 lifted PPU chunks (32,170 functions) and 24 lifted SPU modules cross-compile cleanly with `devkitA64` + `libnx` into a ~60 MB `.nro` binary.
-- **Full-color Title Screen & Main Menu:** The animated Metropolis background video, *Tools of Destruction* logo, `Press the START button`, and `NEW GAME | LOAD | DELETE | OPTIONS` all render in full color on the Switch GPU.
-- **Native OpenGL 4.3 Core / EGL Backend (`switch/rsx_gl_backend.c`):**
-  - Translates real PS3 **NV40 Vertex Programs** (`rsx_vp_glsl.c`) and **NV40 Fragment Programs** (`rsx_fp_glsl.c`) to GLSL 430 on the fly (including MRT, shared GPU depth textures, and `VERTEX_DATA_BASE_OFFSET` / `BASE_INDEX`).
-  - Offscreen `GL_RGBA16F` HDR FBO render targets, a 1024-entry GPU texture cache, hardware DXT1/3/5 compression, batched `BEGIN/END` indexed drawing, and 128 MB ring-buffer VBOs.
-- **3D Metropolis Rendering (Early WIP!):**
-  - Savegames (`GAME.SAV`) load cleanly, 248.9 MB of Metropolis `.psarc` data decompresses natively on ARM64 `zlib` with 0 errors, and all 3 SPURS SPU threads run across Horizon OS cores (`0..2`).
-  - **First 3D frames in Metropolis now render!** Ratchet & Clank, Clank's pack/eyes, weapon, and the Metropolis platform all render in full 1280x720 3D via OpenGL 4.3 Core (tested in **Eden v0.2.1**).
-- **Switch Audio & Controls:** Live sound through Horizon OS `AudioRenderer REV4` (SDL2, 187.5 blocks/s, 0 underruns) and Switch Pro Controller / Joy-Con support via `cellPad`.
-- **1.44 GB Sparse PS3 Memory Map (`switch/switch_vm.c`):** Cleanly maps PS3 Main RAM, RSX IO, RSX VRAM (`0x30000000`), and Raw SPU MMIO (`0xE0000000` -> `0x50000000`) inside Horizon OS with zero `InvalidMemoryRegion` errors.
+- **Boots into the game on Switch ARM64:** All 12 lifted PPU chunks (32,170 functions) and 24 lifted SPU modules compile with `devkitA64` + `libnx` into a native `.nro`.
+- **Save loading & `.psarc` decompression:** `GAME.SAV` loads, Metropolis `.psarc` data (248.9 MB) unpacks on-device using ARM64 `zlib` without errors, and 3 SPURS SPU threads run across Horizon OS cores (`0..2`).
+- **Title Screen & Main Menu (`assets/preview.png`):** The animated Metropolis title background, *Tools of Destruction* logo, `Press the START button`, and menu (`NEW GAME | LOAD | DELETE | OPTIONS`) all render properly and respond to controller input.
+- **Native OpenGL 4.3 Core / EGL renderer (`switch/rsx_gl_backend.c`):** Translates PS3 NV40 vertex and fragment programs (`rsx_vp_glsl.c` / `rsx_fp_glsl.c`) to GLSL 430 on the fly, including MRT, `GL_RGBA16F` offscreen targets, shared depth textures, DXT1/3/5 textures, and batched indexed draws.
+- **3D Metropolis is visible (`assets/metropolis_3d.png`, `assets/metropolis_plaza.jpg`):** Tested in **Eden v0.2.1**, you can walk around the opening Metropolis areas in 1280x720 3D with Ratchet & Clank, weapons, crates, Gadgetron kiosks, waterfalls, foliage, shadows, and distant buildings rendering.
+- **Audio, input & Switch memory map (`switch/switch_vm.c`):** Sound outputs over Horizon OS `AudioRenderer REV4` (SDL2), controllers work through `cellPad`, and the sparse 1.75 GB PS3 guest memory layout maps Main RAM, RSX IO/VRAM, and Raw SPU MMIO.
 
-### What's holding us up right now
-- **Metropolis lighting & speed tuning:** Ratchet & Clank and the platform render cleanly in 3D, while distant Metropolis buildings/skybox lighting and per-frame vertex-fetch/GL-submit speed are still being tuned for smooth playable framerates on Switch hardware.
-- **Bink FMV speed in emulators:** The 1280x720 Bink videos decode in software on lifted PPU code, which runs slow under emulator JITs (~3–6 FPS on menus/cutscenes).
+### What is still broken or slow
+- **Big polygon blobs & stretched lines in 3D:** Heavy outdoor areas in Metropolis still spawn giant dark polygon blobs and stretched strips across the screen (visible in the 3rd screenshot). Currently debugging the exact RSX vertex/VBO state causing it.
+- **Unplayable framerate in 3D scenes:** Heavy Metropolis views currently drop to around ~0.5–1 FPS (around ~6–9 FPS in smaller indoor rooms) while I profile RSX vertex fetching, GL submit overhead, and buffer stalls.
+- **Slow menu video (~5 FPS):** Logos and loading screens hit ~60 FPS, while `l00_s00_attr_fmv.gb.bik` on the Title Screen drops to ~5 FPS right now.
 
 ## The stack
 
@@ -60,22 +57,22 @@ Right now this repo is **very much a Work in Progress** — I'm sharing it early
 ```text
 RC-tod-nx/
 ├── switch/                     # Nintendo Switch port code (EGL/GL4.3, NV40 VP/FP -> GLSL, sparse VM, compat shims)
-│   └── PROGRESS.md             # Full milestone-by-milestone dev log
+│   └── PROGRESS.md             # Milestone-by-milestone dev log
 └── patches/
-    └── ps3recomp-switch.patch  # Clean #ifdef __SWITCH__ patches for the ps3recomp runtime
+    └── ps3recomp-switch.patch  # #ifdef __SWITCH__ patches for the ps3recomp runtime
 ```
 
 ## Legal / bring your own files
 
-This repository contains **zero** copyrighted game files — no `EBOOT.BIN`/`EBOOT.ELF`, no `.psarc` archives, no `.bik` movies, no PS3 keys, and no lifted game binaries. To build or run this, you need your own legally dumped copy of *Ratchet & Clank: Tools of Destruction* (`BCES00052`).
+There are **zero** copyrighted game files in this repo — no `EBOOT.BIN`/`EBOOT.ELF`, no `.psarc` archives, no `.bik` movies, no PS3 keys, and no lifted game binaries. If you want to build or run this, you need your own legal dump of *Ratchet & Clank: Tools of Destruction* (`BCES00052`).
 
-## Planned
+## Next up
 
-- Verify and tune full **3D Metropolis gameplay** on real Nintendo Switch hardware (and/or Dynarmic emulators)
-- Use remaining Switch RAM for faster SD-card `.psarc` read caching & a larger GPU texture cache to cut down planet loading times
-- Performance & shader tuning to get gameplay running as smoothly as possible
-- Step-by-step build instructions once in-game playability is solid
+- Track down and fix the dark polygon blob & stretched vertex bug in Metropolis
+- Cut down vertex-fetch / GL-submit bottlenecks and figure out the Title Screen ~5 FPS stall
+- Test and tune real Nintendo Switch hardware performance once emulators stop holding debugging back
+- Write proper build instructions once the game is actually playable
 
 ## Project
 
-This project is built by me with the guidance of AI (Google Antigravity), building on the awesome work of [`Re-TeRo17/ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) and [`sp00nznet/ps3recomp`](https://github.com/sp00nznet/ps3recomp).
+Built by me alongside Google Antigravity, standing on the shoulders of [`Re-TeRo17/ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) and [`sp00nznet/ps3recomp`](https://github.com/sp00nznet/ps3recomp).
