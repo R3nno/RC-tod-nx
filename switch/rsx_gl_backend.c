@@ -46,6 +46,7 @@ typedef struct {
 typedef struct {
     u64    hash;
     GLuint shader;
+    GLuint sep_prog;
     int    failed;
 } GlShaderCacheEntry;
 
@@ -53,6 +54,8 @@ typedef struct {
     u64    vp_hash;
     u64    fp_hash; /* 0 = fallback fs_3d */
     GLuint prog;
+    GLuint vs_sep;
+    GLuint fs_sep;
     GLint  u_has_tex;
     GLint  u_yuv_mode;
     GLint  u_uv_scale;
@@ -102,6 +105,7 @@ typedef struct {
     u32    unnorm_mask;
     u64    hash;
     GLuint shader;
+    GLuint sep_prog;
     int    valid;
 } GlFpFastEntry;
 
@@ -112,11 +116,12 @@ typedef struct {
     int    valid;
 } GlTexSlot;
 
-#define GL_STATIC_VBO_VERTS 2621440u
+#define GL_STATIC_VBO_VERTS 2097152u
 #define GL_STATIC_CACHE_SIZE 16384u
 
 typedef struct {
     u32 ea0;
+    u32 min_idx;
     u32 stride0;
     u32 span;
     u32 fast_mask;
@@ -147,6 +152,11 @@ static struct {
     s32                cached_base_vert;
     GlStaticVboEntry   static_cache[GL_STATIC_CACHE_SIZE];
     GLuint             ubo_vp;
+    GLuint             pipeline;
+    GLuint             cur_vs_sep;
+    GLuint             cur_fs_sep;
+    GLuint             cur_bound_prog;
+    int                pipeline_bound;
     GlShaderCacheEntry vs_cache[GL_SH_CACHE_SIZE];
     GlShaderCacheEntry fs_cache[GL_SH_CACHE_SIZE];
     GlFpFastEntry      fp_fast[GL_FP_FAST_SIZE];
@@ -170,6 +180,8 @@ static struct {
     GlVPConstUBO       vp_ubo_cpu;
     int                vp_ubo_valid;
     u32                vp_ubo_gen;
+    size_t             ubo_ring_pos;
+    size_t             ubo_ring_stride;
     u32                cur_rt_w;
     u32                cur_rt_h;
     u32                last_rt_target;
@@ -199,6 +211,16 @@ static struct {
     u32                prof_s_vbo;
     u32                prof_s_draw;
     u32                prof_prog_miss;
+    u32                prof_p_vs;
+    u32                prof_p_fs;
+    u32                prof_p_lk;
+    u32                prof_vc_hit;
+    u32                prof_vc_miss;
+    u32                prof_vc_sm;
+    u32                prof_vc_span;
+    u32                prof_vc_p4;
+    u32                prof_vc_new;
+    u32                prof_vc_full;
     size_t             vbo_pos;
     size_t             ebo_pos;
     u32                prof_rt_binds;
@@ -307,8 +329,25 @@ static u64 fnv1a_64(const void* data, size_t len, u64 seed)
     return h;
 }
 
-static GLuint gl_get_vs(const rsx_state* st, u64* out_hash)
+static GLuint gl_make_separable(GLuint shader)
 {
+    if (!shader) return 0;
+    GLuint p = glCreateProgram();
+    glProgramParameteri(p, GL_PROGRAM_SEPARABLE, GL_TRUE);
+    glAttachShader(p, shader);
+    glLinkProgram(p);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        glDeleteProgram(p);
+        return 0;
+    }
+    return p;
+}
+
+static GLuint gl_get_vs(const rsx_state* st, u64* out_hash, GLuint* out_sep)
+{
+    if (out_sep) *out_sep = 0;
     if (!st || st->vp_ucode_bytes < 16) return 0;
     u32 start_off = st->transform_program_start * 16u;
     if (start_off >= st->vp_ucode_bytes) start_off = 0;
@@ -318,7 +357,7 @@ static GLuint gl_get_vs(const rsx_state* st, u64* out_hash)
     /* Fast-path check: avoid re-hashing 8 KB of VP microcode on every draw call */
     static u32 s_last_start = 0xFFFFFFFFu, s_last_avail = 0, s_last_branch = 0;
     static u64 s_last_head = 0, s_last_tail = 0, s_last_h = 0;
-    static GLuint s_last_vs = 0;
+    static GLuint s_last_vs = 0, s_last_vs_sep = 0;
     u64 head_q = 0, tail_q = 0;
     memcpy(&head_q, st->vp_ucode + start_off, 8);
     memcpy(&tail_q, st->vp_ucode + start_off + avail - 8, 8);
@@ -326,6 +365,7 @@ static GLuint gl_get_vs(const rsx_state* st, u64* out_hash)
         avail == s_last_avail && st->transform_branch_bits == s_last_branch &&
         head_q == s_last_head && tail_q == s_last_tail) {
         *out_hash = s_last_h;
+        if (out_sep) *out_sep = s_last_vs_sep;
         return s_last_vs;
     }
 
@@ -347,12 +387,14 @@ static GLuint gl_get_vs(const rsx_state* st, u64* out_hash)
             if (ret) {
                 s_last_start = st->transform_program_start; s_last_avail = avail;
                 s_last_branch = st->transform_branch_bits; s_last_head = head_q;
-                s_last_tail = tail_q; s_last_h = h; s_last_vs = ret;
+                s_last_tail = tail_q; s_last_h = h; s_last_vs = ret; s_last_vs_sep = e->sep_prog;
+                if (out_sep) *out_sep = e->sep_prog;
             }
             return ret;
         }
     }
     if (!empty) empty = &s_gl.vs_cache[start];
+    if (empty->sep_prog) { glDeleteProgram(empty->sep_prog); empty->sep_prog = 0; }
     if (empty->shader) { glDeleteShader(empty->shader); empty->shader = 0; }
     empty->hash = h;
     empty->failed = 0;
@@ -377,6 +419,11 @@ static GLuint gl_get_vs(const rsx_state* st, u64* out_hash)
     if (!vs) { empty->failed = 1; return 0; }
 
     empty->shader = vs;
+    empty->sep_prog = 0;
+    s_last_start = st->transform_program_start; s_last_avail = avail;
+    s_last_branch = st->transform_branch_bits; s_last_head = head_q;
+    s_last_tail = tail_q; s_last_h = h; s_last_vs = vs; s_last_vs_sep = empty->sep_prog;
+    if (out_sep) *out_sep = empty->sep_prog;
     static int s_vp_ok = 0;
     if (s_vp_ok < 16) {
         s_vp_ok++;
@@ -387,8 +434,9 @@ static GLuint gl_get_vs(const rsx_state* st, u64* out_hash)
     return vs;
 }
 
-static GLuint gl_get_fs(const rsx_state* st, u64* out_hash)
+static GLuint gl_get_fs(const rsx_state* st, u64* out_hash, GLuint* out_sep)
 {
+    if (out_sep) *out_sep = 0;
     *out_hash = 0;
     if (!st || !st->shader_program || !vm_base) return 0;
 
@@ -417,6 +465,7 @@ static GLuint gl_get_fs(const rsx_state* st, u64* out_hash)
         s_gl.fp_fast[fslot].ctrl == ctrl_key &&
         s_gl.fp_fast[fslot].unnorm_mask == unnorm_mask) {
         *out_hash = s_gl.fp_fast[fslot].hash;
+        if (out_sep) *out_sep = s_gl.fp_fast[fslot].sep_prog;
         return s_gl.fp_fast[fslot].shader;
     }
 
@@ -442,11 +491,13 @@ static GLuint gl_get_fs(const rsx_state* st, u64* out_hash)
         }
         if (e->hash == h) {
             GLuint sh = e->failed ? 0 : e->shader;
-            s_gl.fp_fast[fslot] = (GlFpFastEntry){ fp_ea, ctrl_key, unnorm_mask, sh ? h : 0, sh, 1 };
+            s_gl.fp_fast[fslot] = (GlFpFastEntry){ fp_ea, ctrl_key, unnorm_mask, sh ? h : 0, sh, e->sep_prog, 1 };
+            if (out_sep) *out_sep = e->sep_prog;
             return sh;
         }
     }
     if (!empty) empty = &s_gl.fs_cache[start];
+    if (empty->sep_prog) { glDeleteProgram(empty->sep_prog); empty->sep_prog = 0; }
     if (empty->shader) { glDeleteShader(empty->shader); empty->shader = 0; }
     empty->hash = h;
     empty->failed = 0;
@@ -471,7 +522,9 @@ static GLuint gl_get_fs(const rsx_state* st, u64* out_hash)
     free(glsl);
 
     empty->shader = fs;
-    s_gl.fp_fast[fslot] = (GlFpFastEntry){ fp_ea, ctrl_key, unnorm_mask, h, fs, 1 };
+    empty->sep_prog = 0;
+    s_gl.fp_fast[fslot] = (GlFpFastEntry){ fp_ea, ctrl_key, unnorm_mask, h, fs, empty->sep_prog, 1 };
+    if (out_sep) *out_sep = empty->sep_prog;
     static int s_fp_ok = 0;
     if (s_fp_ok < 16) {
         s_fp_ok++;
@@ -566,7 +619,7 @@ static GlProgCacheEntry* gl_get_program(const rsx_state* st)
     GlProgCacheEntry* empty = NULL;
     for (u32 k = 0; k < GL_PROG_CACHE_SIZE; k++) {
         GlProgCacheEntry* e = &s_gl.prog_cache[(start + k) & mask];
-        if (!e->prog && !e->failed) {
+        if (!e->prog && !e->vs_sep && !e->failed) {
             empty = e;
             break;
         }
@@ -579,6 +632,8 @@ static GlProgCacheEntry* gl_get_program(const rsx_state* st)
     s_gl.prof_prog_miss++;
     empty->vp_hash    = vp_hash;
     empty->fp_hash    = fp_hash;
+    empty->vs_sep     = 0;
+    empty->fs_sep     = 0;
     empty->is_real_fp = is_real_fp;
     empty->failed     = 0;
 
@@ -615,10 +670,25 @@ static GlProgCacheEntry* gl_get_program(const rsx_state* st)
 
     if (!prog) {
         u64 vh2 = 0, fh2 = 0;
-        GLuint vs = gl_get_vs(st, &vh2);
+        GLuint vs_sep = 0, fs_sep = 0;
+        u32 tp0 = SDL_GetTicks();
+        GLuint vs = gl_get_vs(st, &vh2, &vs_sep);
+        u32 tp1 = SDL_GetTicks();
+        s_gl.prof_p_vs += (tp1 - tp0);
         if (!vs) { empty->failed = 1; return NULL; }
-        GLuint fs = gl_get_fs(st, &fh2);
-        if (!fs) { fs = s_gl.fs_3d; }
+        GLuint fs = gl_get_fs(st, &fh2, &fs_sep);
+        u32 tp2 = SDL_GetTicks();
+        s_gl.prof_p_fs += (tp2 - tp1);
+        if (!fs) { fs = s_gl.fs_3d; fs_sep = 0; }
+        if (is_real_fp && 0 && vs_sep && fs_sep && s_gl.pipeline) {
+            empty->prog       = 0;
+            empty->vs_sep     = vs_sep;
+            empty->fs_sep     = fs_sep;
+            empty->u_has_tex  = -1;
+            empty->u_yuv_mode = -1;
+            empty->u_uv_scale = -1;
+            return empty;
+        }
 
         prog = glCreateProgram();
         if (s_gl.has_prog_binary && is_real_fp) {
@@ -626,7 +696,9 @@ static GlProgCacheEntry* gl_get_program(const rsx_state* st)
         }
         glAttachShader(prog, vs);
         glAttachShader(prog, fs);
+        u32 tp3 = SDL_GetTicks();
         glLinkProgram(prog);
+        s_gl.prof_p_lk += (SDL_GetTicks() - tp3);
 
         GLint ok = 0;
         glGetProgramiv(prog, GL_LINK_STATUS, &ok);
@@ -668,12 +740,14 @@ static GlProgCacheEntry* gl_get_program(const rsx_state* st)
     } else {
         /* Populate fp_fast even on disk-cache hit so subsequent draws are O(1) */
         if (fp_ea && !s_gl.fp_fast[fslot].valid) {
-            s_gl.fp_fast[fslot] = (GlFpFastEntry){ fp_ea, fp_ctrl, fp_unnorm, fp_hash, 0, 1 };
+            s_gl.fp_fast[fslot] = (GlFpFastEntry){ fp_ea, fp_ctrl, fp_unnorm, fp_hash, 0, 0, 1 };
         }
     }
     (void)loaded_from_disk;
 
+    if (s_gl.pipeline_bound) { glBindProgramPipeline(0); s_gl.pipeline_bound = 0; }
     glUseProgram(prog);
+    s_gl.cur_bound_prog = prog;
     for (int u = 0; u < 16; u++) {
         char uname[16];
         snprintf(uname, sizeof(uname), "u_tex%d", u);
@@ -1492,9 +1566,10 @@ static void gl_submit_common(const rsx_state* st, size_t nverts, size_t nindices
                                  s_gl.vp_ubo_cpu.vp_posscale[2] != z_scale ||
                                  s_gl.vp_ubo_cpu.vp_posoffset[2] != z_off);
         if (consts_changed || pos_changed) {
-            glBindBuffer(GL_UNIFORM_BUFFER, s_gl.ubo_vp);
-            if (!s_gl.vp_ubo_valid) {
+            if (consts_changed) {
                 memcpy(s_gl.vp_ubo_cpu.vp_c, st->vertex_constants, sizeof(s_gl.vp_ubo_cpu.vp_c));
+            }
+            if (pos_changed) {
                 s_gl.vp_ubo_cpu.vp_posscale[0]  = 1.0f;
                 s_gl.vp_ubo_cpu.vp_posscale[1]  = y_scale;
                 s_gl.vp_ubo_cpu.vp_posscale[2]  = z_scale;
@@ -1503,48 +1578,40 @@ static void gl_submit_common(const rsx_state* st, size_t nverts, size_t nindices
                 s_gl.vp_ubo_cpu.vp_posoffset[1] = 0.0f;
                 s_gl.vp_ubo_cpu.vp_posoffset[2] = z_off;
                 s_gl.vp_ubo_cpu.vp_posoffset[3] = 0.0f;
-                glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(s_gl.vp_ubo_cpu), &s_gl.vp_ubo_cpu);
-            } else {
-                if (consts_changed) {
-                    const u64* src64 = (const u64*)st->vertex_constants;
-                    u64* dst64 = (u64*)s_gl.vp_ubo_cpu.vp_c;
-                    const size_t n64 = sizeof(s_gl.vp_ubo_cpu.vp_c) / sizeof(u64);
-                    size_t first = n64, last = 0;
-                    for (size_t i = 0; i < n64; i++) {
-                        if (dst64[i] != src64[i]) {
-                            if (first == n64) first = i;
-                            last = i;
-                        }
-                    }
-                    if (first < n64) {
-                        memcpy(dst64 + first, src64 + first, (last - first + 1) * sizeof(u64));
-                        glBufferSubData(GL_UNIFORM_BUFFER,
-                                        (GLintptr)(offsetof(GlVPConstUBO, vp_c) + first * sizeof(u64)),
-                                        (GLsizeiptr)((last - first + 1) * sizeof(u64)),
-                                        dst64 + first);
-                    }
-                }
-                if (pos_changed) {
-                    s_gl.vp_ubo_cpu.vp_posscale[0]  = 1.0f;
-                    s_gl.vp_ubo_cpu.vp_posscale[1]  = y_scale;
-                    s_gl.vp_ubo_cpu.vp_posscale[2]  = z_scale;
-                    s_gl.vp_ubo_cpu.vp_posscale[3]  = 1.0f;
-                    s_gl.vp_ubo_cpu.vp_posoffset[0] = 0.0f;
-                    s_gl.vp_ubo_cpu.vp_posoffset[1] = 0.0f;
-                    s_gl.vp_ubo_cpu.vp_posoffset[2] = z_off;
-                    s_gl.vp_ubo_cpu.vp_posoffset[3] = 0.0f;
-                    glBufferSubData(GL_UNIFORM_BUFFER,
-                                    (GLintptr)offsetof(GlVPConstUBO, vp_posscale),
-                                    (GLsizeiptr)(sizeof(s_gl.vp_ubo_cpu.vp_posscale) + sizeof(s_gl.vp_ubo_cpu.vp_posoffset)),
-                                    s_gl.vp_ubo_cpu.vp_posscale);
-                }
             }
+            glBindBuffer(GL_UNIFORM_BUFFER, s_gl.ubo_vp);
+            if (s_gl.ubo_ring_pos + s_gl.ubo_ring_stride > (16u * 1024u * 1024u)) {
+                glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)(16u * 1024u * 1024u), NULL, GL_STREAM_DRAW);
+                s_gl.ubo_ring_pos = 0;
+            }
+            glBufferSubData(GL_UNIFORM_BUFFER, (GLintptr)s_gl.ubo_ring_pos,
+                            (GLsizeiptr)sizeof(s_gl.vp_ubo_cpu), &s_gl.vp_ubo_cpu);
+            glBindBufferRange(GL_UNIFORM_BUFFER, 0, s_gl.ubo_vp,
+                              (GLintptr)s_gl.ubo_ring_pos, (GLsizeiptr)sizeof(s_gl.vp_ubo_cpu));
+            s_gl.ubo_ring_pos += s_gl.ubo_ring_stride;
             s_gl.vp_ubo_valid = 1;
             s_gl.vp_ubo_gen   = st->vp_const_gen;
         }
 
         if (s_gl.last_prog != prg->prog) {
-            glUseProgram(prg->prog);
+            if (prg->vs_sep && prg->fs_sep && s_gl.pipeline) {
+            if (s_gl.cur_bound_prog != 0) { glUseProgram(0); s_gl.cur_bound_prog = 0; }
+            if (!s_gl.pipeline_bound) { glBindProgramPipeline(s_gl.pipeline); s_gl.pipeline_bound = 1; }
+            if (s_gl.cur_vs_sep != prg->vs_sep) {
+                glUseProgramStages(s_gl.pipeline, GL_VERTEX_SHADER_BIT, prg->vs_sep);
+                s_gl.cur_vs_sep = prg->vs_sep;
+            }
+            if (s_gl.cur_fs_sep != prg->fs_sep) {
+                glUseProgramStages(s_gl.pipeline, GL_FRAGMENT_SHADER_BIT, prg->fs_sep);
+                s_gl.cur_fs_sep = prg->fs_sep;
+            }
+        } else {
+            if (s_gl.pipeline_bound) { glBindProgramPipeline(0); s_gl.pipeline_bound = 0; }
+            if (s_gl.cur_bound_prog != prg->prog) {
+                glUseProgram(prg->prog);
+                s_gl.cur_bound_prog = prg->prog;
+            }
+        }
             s_gl.last_prog = prg->prog;
         }
         if (!prg->is_real_fp) {
@@ -1568,7 +1635,11 @@ static void gl_submit_common(const rsx_state* st, size_t nverts, size_t nindices
         if (max_xy > 2.0f && max_xy <= 2048.0f) screen_mode = 1;
 
         if (s_gl.last_prog != s_gl.prog_fallback) {
+            if (s_gl.pipeline_bound) { glBindProgramPipeline(0); s_gl.pipeline_bound = 0; }
+        if (s_gl.cur_bound_prog != s_gl.prog_fallback) {
             glUseProgram(s_gl.prog_fallback);
+            s_gl.cur_bound_prog = s_gl.prog_fallback;
+        }
             s_gl.last_prog = s_gl.prog_fallback;
         }
         glUniform1i(s_gl.fb_has_tex, s_gl.tex[0].valid ? 1 : 0);
@@ -1946,29 +2017,45 @@ void rsx_gl_flush_indexed(void)
         int vcache_hit = 0;
         GlStaticVboEntry* vcent = NULL;
         u32 vc_ea0 = 0; u64 vc_sig0 = 0, vc_sig1 = 0;
-        if (fctx.slow_mask == 0 && (fctx.fast_mask & 1u) && span >= 16u && span <= 8192u &&
+        if (fctx.slow_mask == 0 && (fctx.fast_mask & 1u) && span >= 4u && span <= 32768u &&
             fctx.stride[0] >= 8u && s_gl.static_vao) {
             vc_ea0 = (u32)(fctx.base[0] - vm_base);
-            memcpy(&vc_sig0, fctx.base[0], 8);
-            memcpy(&vc_sig1, fctx.base[0] + (size_t)(span - 1u) * fctx.stride[0], 8);
+            memcpy(&vc_sig0, fctx.base[0] + (size_t)min_idx * fctx.stride[0], 8);
+            memcpy(&vc_sig1, fctx.base[0] + (size_t)(min_idx + span - 1u) * fctx.stride[0], 8);
             vc_sig0 ^= ((u64)fctx.stride[0] << 32) ^ fctx.fast_mask;
-            vc_sig1 ^= (fctx.fast_mask & 2u) ? ((u64)(u32)(fctx.base[1] - vm_base) << 32) : 0ull;
-            u32 slot = (vc_ea0 ^ (span * 2654435761u) ^ (fctx.fast_mask * 31u)) & (GL_STATIC_CACHE_SIZE - 1u);
-            for (u32 p = 0; p < 4u; p++) {
+            for (u32 a = 1u; a < 12u; a++) {
+                if (fctx.fast_mask & (1u << a)) {
+                    u64 v = (fctx.stride[a] > 0)
+                        ? (u64)(u32)(fctx.base[a] - vm_base)
+                        : (u64)(*(const u32*)fctx.base[a]);
+                    vc_sig1 ^= (v << ((a & 1u) ? 32 : 0)) ^ ((u64)a * 0x9E3779B97F4A7C15ull);
+                }
+            }
+            u64 kh = ((u64)vc_ea0 * 0x9E3779B97F4A7C15ull) ^ ((u64)min_idx * 0xBF58476D1CE4E5B9ull) ^
+                     ((u64)span * 0x94D049BB133111EBull) ^ vc_sig0 ^ vc_sig1;
+            u32 slot = (u32)(kh ^ (kh >> 32)) & (GL_STATIC_CACHE_SIZE - 1u);
+            for (u32 p = 0; p < 32u; p++) {
                 GlStaticVboEntry* e = &s_gl.static_cache[(slot + p) & (GL_STATIC_CACHE_SIZE - 1u)];
-                if (e->valid && e->ea0 == vc_ea0 && e->stride0 == fctx.stride[0] &&
+                if (!e->valid) { vcent = e; break; }
+                if (e->ea0 == vc_ea0 && e->min_idx == min_idx && e->stride0 == fctx.stride[0] &&
                     e->span == span && e->fast_mask == fctx.fast_mask &&
                     e->sig0 == vc_sig0 && e->sig1 == vc_sig1) {
                     vcent = e;
                     vcache_hit = 1;
                     break;
                 }
-                if (!e->valid && !vcent) vcent = e;
             }
         }
         if (vcache_hit) {
             s_gl.cached_base_vert = (s32)vcent->vbo_base;
+            s_gl.prof_vc_hit++;
         } else {
+            s_gl.prof_vc_miss++;
+            if (fctx.slow_mask != 0 || !(fctx.fast_mask & 1u)) s_gl.prof_vc_sm++;
+            else if (span < 16u || span > 8192u) s_gl.prof_vc_span++;
+            else if (!vcent) s_gl.prof_vc_p4++;
+            else if (s_gl.static_vbo_pos + span > GL_STATIC_VBO_VERTS) s_gl.prof_vc_full++;
+            else s_gl.prof_vc_new++;
             for (u32 i = 0; i < span; i++) {
                 gl_emit_vert_fast(st, &fctx, min_idx + i, &s_gl.vbuf[i]);
             }
@@ -1978,6 +2065,7 @@ void rsx_gl_flush_indexed(void)
                                 (GLsizeiptr)(span * sizeof(GlFullVert)), s_gl.vbuf);
                 glBindBuffer(GL_ARRAY_BUFFER, s_gl.vbo);
                 vcent->ea0 = vc_ea0;
+                vcent->min_idx = min_idx;
                 vcent->stride0 = fctx.stride[0];
                 vcent->span = span;
                 vcent->fast_mask = fctx.fast_mask;
@@ -2271,11 +2359,14 @@ static void gl_present(void* ud, u32 buffer_id)
     (void)ud; (void)buffer_id;
     if (!s_gl.inited) return;
     if (s_gl.prof_draws > 50 || s_gl.prof_submit_ms > 100 || s_gl.prof_tex_ms > 100) {
-        fprintf(stderr, "[GL-PROF] draws=%u verts=%u rt_binds=%u tex_up=%u(%ums) fetch=%ums(mm=%u,pr=%u,ev=%u) submit=%ums(prg=%u,vbo=%u,drw=%u,miss=%u) skip_v0=%u\n",
+        fprintf(stderr, "[GL-PROF] draws=%u verts=%u rt_binds=%u tex_up=%u(%ums) fetch=%ums(mm=%u,pr=%u,ev=%u,vc=%u/%u@%zu[sm=%u,sp=%u,p4=%u,nw=%u,fl=%u]) submit=%ums(prg=%u[%u/%u/%u],vbo=%u,drw=%u,miss=%u) skip_v0=%u\n",
                 s_gl.prof_draws, s_gl.prof_verts, s_gl.prof_rt_binds,
                 s_gl.prof_tex_uploads, s_gl.prof_tex_ms, s_gl.prof_fetch_ms,
                 s_gl.prof_f_mm, s_gl.prof_f_prep, s_gl.prof_f_emitv,
-                s_gl.prof_submit_ms, s_gl.prof_s_prog, s_gl.prof_s_vbo, s_gl.prof_s_draw, s_gl.prof_prog_miss,
+                s_gl.prof_vc_hit, s_gl.prof_vc_miss, s_gl.static_vbo_pos,
+                s_gl.prof_vc_sm, s_gl.prof_vc_span, s_gl.prof_vc_p4, s_gl.prof_vc_new, s_gl.prof_vc_full,
+                s_gl.prof_submit_ms, s_gl.prof_s_prog, s_gl.prof_p_vs, s_gl.prof_p_fs, s_gl.prof_p_lk,
+                s_gl.prof_s_vbo, s_gl.prof_s_draw, s_gl.prof_prog_miss,
                 s_gl.prof_skip_v0);
         for (int top = 0; top < 3; top++) {
             int best = -1;
@@ -2302,6 +2393,9 @@ static void gl_present(void* ud, u32 buffer_id)
     s_gl.prof_slow_verts = s_gl.prof_big_span = 0;
     s_gl.prof_f_mm = s_gl.prof_f_prep = s_gl.prof_f_emitv = s_gl.prof_f_emite = 0;
     s_gl.prof_s_prog = s_gl.prof_s_vbo = s_gl.prof_s_draw = s_gl.prof_prog_miss = 0;
+    s_gl.prof_p_vs = s_gl.prof_p_fs = s_gl.prof_p_lk = 0;
+    s_gl.prof_vc_hit = s_gl.prof_vc_miss = 0;
+    s_gl.prof_vc_sm = s_gl.prof_vc_span = s_gl.prof_vc_p4 = s_gl.prof_vc_new = s_gl.prof_vc_full = 0;
     s_gl.prof_tex_ms = s_gl.prof_fetch_ms = s_gl.prof_submit_ms = s_gl.prof_rt_binds = 0;
     s_gl.last_rt_valid = 0;
     s_gl.gl_state_valid = 0;
@@ -2417,10 +2511,16 @@ int rsx_gl_backend_init(u32 width, u32 height)
     s_gl.cur_vao = s_gl.vao;
     s_gl.cached_base_vert = -1;
 
+    GLint ubo_align = 256;
+    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &ubo_align);
+    if (ubo_align < 16) ubo_align = 256;
+    s_gl.ubo_ring_stride = ((sizeof(GlVPConstUBO) + (size_t)ubo_align - 1u) / (size_t)ubo_align) * (size_t)ubo_align;
+    s_gl.ubo_ring_pos = 0;
+    glGenProgramPipelines(1, &s_gl.pipeline);
     glGenBuffers(1, &s_gl.ubo_vp);
     glBindBuffer(GL_UNIFORM_BUFFER, s_gl.ubo_vp);
-    glBufferData(GL_UNIFORM_BUFFER, sizeof(GlVPConstUBO), NULL, GL_DYNAMIC_DRAW);
-    glBindBufferBase(GL_UNIFORM_BUFFER, 0, s_gl.ubo_vp);
+    glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)(16u * 1024u * 1024u), NULL, GL_STREAM_DRAW);
+    glBindBufferRange(GL_UNIFORM_BUFFER, 0, s_gl.ubo_vp, 0, (GLsizeiptr)sizeof(GlVPConstUBO));
 
     glViewport(0, 0, (GLsizei)s_gl.width, (GLsizei)s_gl.height);
     glClearColor(0.04f, 0.06f, 0.14f, 1.0f);
