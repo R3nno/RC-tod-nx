@@ -80,12 +80,12 @@ typedef struct {
     int    valid;
 } GlDepthEntry;
 
-#define GL_SH_CACHE_SIZE    512
-#define GL_PROG_CACHE_SIZE  1024
+#define GL_SH_CACHE_SIZE    2048
+#define GL_PROG_CACHE_SIZE  8192
 #define GL_FBO_CACHE_SIZE   64
 #define GL_DEPTH_CACHE_SIZE 32
-#define GL_TEX_CACHE_SIZE   1024
-#define GL_FP_FAST_SIZE     512
+#define GL_TEX_CACHE_SIZE   4096
+#define GL_FP_FAST_SIZE     2048
 
 typedef struct {
     u32    ea;
@@ -112,8 +112,8 @@ typedef struct {
     int    valid;
 } GlTexSlot;
 
-#define GL_STATIC_VBO_VERTS 1572864u
-#define GL_STATIC_CACHE_SIZE 8192u
+#define GL_STATIC_VBO_VERTS 2621440u
+#define GL_STATIC_CACHE_SIZE 16384u
 
 typedef struct {
     u32 ea0;
@@ -195,6 +195,10 @@ static struct {
     u32                prof_f_prep;
     u32                prof_f_emitv;
     u32                prof_f_emite;
+    u32                prof_s_prog;
+    u32                prof_s_vbo;
+    u32                prof_s_draw;
+    u32                prof_prog_miss;
     size_t             vbo_pos;
     size_t             ebo_pos;
     u32                prof_rt_binds;
@@ -329,10 +333,17 @@ static GLuint gl_get_vs(const rsx_state* st, u64* out_hash)
     h ^= ((u64)st->transform_program_start << 32) | st->transform_branch_bits;
     *out_hash = h;
 
+    u32 mask = GL_SH_CACHE_SIZE - 1u;
+    u32 start = (u32)(h ^ (h >> 32)) & mask;
     GlShaderCacheEntry* empty = NULL;
-    for (int i = 0; i < GL_SH_CACHE_SIZE; i++) {
-        if (s_gl.vs_cache[i].hash == h && (s_gl.vs_cache[i].shader || s_gl.vs_cache[i].failed)) {
-            GLuint ret = s_gl.vs_cache[i].failed ? 0 : s_gl.vs_cache[i].shader;
+    for (u32 k = 0; k < GL_SH_CACHE_SIZE; k++) {
+        GlShaderCacheEntry* e = &s_gl.vs_cache[(start + k) & mask];
+        if (!e->shader && !e->failed) {
+            empty = e;
+            break;
+        }
+        if (e->hash == h) {
+            GLuint ret = e->failed ? 0 : e->shader;
             if (ret) {
                 s_last_start = st->transform_program_start; s_last_avail = avail;
                 s_last_branch = st->transform_branch_bits; s_last_head = head_q;
@@ -340,9 +351,8 @@ static GLuint gl_get_vs(const rsx_state* st, u64* out_hash)
             }
             return ret;
         }
-        if (!empty && !s_gl.vs_cache[i].shader && !s_gl.vs_cache[i].failed) empty = &s_gl.vs_cache[i];
     }
-    if (!empty) empty = &s_gl.vs_cache[h % GL_SH_CACHE_SIZE];
+    if (!empty) empty = &s_gl.vs_cache[start];
     if (empty->shader) { glDeleteShader(empty->shader); empty->shader = 0; }
     empty->hash = h;
     empty->failed = 0;
@@ -421,16 +431,22 @@ static GLuint gl_get_fs(const rsx_state* st, u64* out_hash)
     if (h == 0) h = 1;
     *out_hash = h;
 
+    u32 mask = GL_SH_CACHE_SIZE - 1u;
+    u32 start = (u32)(h ^ (h >> 32)) & mask;
     GlShaderCacheEntry* empty = NULL;
-    for (int i = 0; i < GL_SH_CACHE_SIZE; i++) {
-        if (s_gl.fs_cache[i].hash == h && (s_gl.fs_cache[i].shader || s_gl.fs_cache[i].failed)) {
-            GLuint sh = s_gl.fs_cache[i].failed ? 0 : s_gl.fs_cache[i].shader;
+    for (u32 k = 0; k < GL_SH_CACHE_SIZE; k++) {
+        GlShaderCacheEntry* e = &s_gl.fs_cache[(start + k) & mask];
+        if (!e->shader && !e->failed) {
+            empty = e;
+            break;
+        }
+        if (e->hash == h) {
+            GLuint sh = e->failed ? 0 : e->shader;
             s_gl.fp_fast[fslot] = (GlFpFastEntry){ fp_ea, ctrl_key, unnorm_mask, sh ? h : 0, sh, 1 };
             return sh;
         }
-        if (!empty && !s_gl.fs_cache[i].shader && !s_gl.fs_cache[i].failed) empty = &s_gl.fs_cache[i];
     }
-    if (!empty) empty = &s_gl.fs_cache[h % GL_SH_CACHE_SIZE];
+    if (!empty) empty = &s_gl.fs_cache[start];
     if (empty->shader) { glDeleteShader(empty->shader); empty->shader = 0; }
     empty->hash = h;
     empty->failed = 0;
@@ -545,16 +561,22 @@ static GlProgCacheEntry* gl_get_program(const rsx_state* st)
     u64 fp_hash = gl_peek_fs_hash(st, &fp_ea, &fp_ctrl, &fp_unnorm, &fslot);
     const int is_real_fp = (fp_hash != 0);
 
+    u32 mask = GL_PROG_CACHE_SIZE - 1u;
+    u32 start = (u32)((vp_hash ^ fp_hash) ^ ((vp_hash ^ fp_hash) >> 32)) & mask;
     GlProgCacheEntry* empty = NULL;
-    for (int i = 0; i < GL_PROG_CACHE_SIZE; i++) {
-        GlProgCacheEntry* e = &s_gl.prog_cache[i];
-        if (e->vp_hash == vp_hash && e->fp_hash == fp_hash && (e->prog || e->failed)) {
+    for (u32 k = 0; k < GL_PROG_CACHE_SIZE; k++) {
+        GlProgCacheEntry* e = &s_gl.prog_cache[(start + k) & mask];
+        if (!e->prog && !e->failed) {
+            empty = e;
+            break;
+        }
+        if (e->vp_hash == vp_hash && e->fp_hash == fp_hash) {
             return e->failed ? NULL : e;
         }
-        if (!empty && !e->prog && !e->failed) empty = e;
     }
-    if (!empty) empty = &s_gl.prog_cache[(vp_hash ^ fp_hash) % GL_PROG_CACHE_SIZE];
+    if (!empty) empty = &s_gl.prog_cache[start];
     if (empty->prog) { glDeleteProgram(empty->prog); empty->prog = 0; }
+    s_gl.prof_prog_miss++;
     empty->vp_hash    = vp_hash;
     empty->fp_hash    = fp_hash;
     empty->is_real_fp = is_real_fp;
@@ -1452,7 +1474,10 @@ static void gl_submit_common(const rsx_state* st, size_t nverts, size_t nindices
         }
     }
 
+    u32 ts1 = SDL_GetTicks();
     GlProgCacheEntry* prg = gl_get_program(st);
+    u32 ts2 = SDL_GetTicks();
+    s_gl.prof_s_prog += (ts2 - ts1);
     const int yuv_mode = (s_gl.tex[0].valid && s_gl.tex[1].valid && s_gl.tex[2].valid &&
                           s_gl.tex[0].w == s_gl.tex[1].w * 2u &&
                           s_gl.tex[0].h == s_gl.tex[1].h * 2u);
@@ -1461,24 +1486,59 @@ static void gl_submit_common(const rsx_state* st, size_t nverts, size_t nindices
         const float y_scale = gl_is_display_buffer(st->surface_color_offset[0]) ? 1.0f : -1.0f;
         const float z_scale = (st->viewport_scale[2] != 0.0f) ? st->viewport_scale[2] : 1.0f;
         const float z_off   = (st->viewport_scale[2] != 0.0f) ? st->viewport_offset[2] : 0.0f;
-        if (!s_gl.vp_ubo_valid ||
-            s_gl.vp_ubo_gen != st->vp_const_gen ||
-            s_gl.vp_ubo_cpu.vp_posscale[1] != y_scale ||
-            s_gl.vp_ubo_cpu.vp_posscale[2] != z_scale ||
-            s_gl.vp_ubo_cpu.vp_posoffset[2] != z_off) {
-            if (!s_gl.vp_ubo_valid || s_gl.vp_ubo_gen != st->vp_const_gen) {
-                memcpy(s_gl.vp_ubo_cpu.vp_c, st->vertex_constants, sizeof(s_gl.vp_ubo_cpu.vp_c));
-            }
-            s_gl.vp_ubo_cpu.vp_posscale[0]  = 1.0f;
-            s_gl.vp_ubo_cpu.vp_posscale[1]  = y_scale;
-            s_gl.vp_ubo_cpu.vp_posscale[2]  = z_scale;
-            s_gl.vp_ubo_cpu.vp_posscale[3]  = 1.0f;
-            s_gl.vp_ubo_cpu.vp_posoffset[0] = 0.0f;
-            s_gl.vp_ubo_cpu.vp_posoffset[1] = 0.0f;
-            s_gl.vp_ubo_cpu.vp_posoffset[2] = z_off;
-            s_gl.vp_ubo_cpu.vp_posoffset[3] = 0.0f;
+        const int consts_changed = (!s_gl.vp_ubo_valid || s_gl.vp_ubo_gen != st->vp_const_gen);
+        const int pos_changed = (!s_gl.vp_ubo_valid ||
+                                 s_gl.vp_ubo_cpu.vp_posscale[1] != y_scale ||
+                                 s_gl.vp_ubo_cpu.vp_posscale[2] != z_scale ||
+                                 s_gl.vp_ubo_cpu.vp_posoffset[2] != z_off);
+        if (consts_changed || pos_changed) {
             glBindBuffer(GL_UNIFORM_BUFFER, s_gl.ubo_vp);
-            glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(s_gl.vp_ubo_cpu), &s_gl.vp_ubo_cpu);
+            if (!s_gl.vp_ubo_valid) {
+                memcpy(s_gl.vp_ubo_cpu.vp_c, st->vertex_constants, sizeof(s_gl.vp_ubo_cpu.vp_c));
+                s_gl.vp_ubo_cpu.vp_posscale[0]  = 1.0f;
+                s_gl.vp_ubo_cpu.vp_posscale[1]  = y_scale;
+                s_gl.vp_ubo_cpu.vp_posscale[2]  = z_scale;
+                s_gl.vp_ubo_cpu.vp_posscale[3]  = 1.0f;
+                s_gl.vp_ubo_cpu.vp_posoffset[0] = 0.0f;
+                s_gl.vp_ubo_cpu.vp_posoffset[1] = 0.0f;
+                s_gl.vp_ubo_cpu.vp_posoffset[2] = z_off;
+                s_gl.vp_ubo_cpu.vp_posoffset[3] = 0.0f;
+                glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(s_gl.vp_ubo_cpu), &s_gl.vp_ubo_cpu);
+            } else {
+                if (consts_changed) {
+                    const u64* src64 = (const u64*)st->vertex_constants;
+                    u64* dst64 = (u64*)s_gl.vp_ubo_cpu.vp_c;
+                    const size_t n64 = sizeof(s_gl.vp_ubo_cpu.vp_c) / sizeof(u64);
+                    size_t first = n64, last = 0;
+                    for (size_t i = 0; i < n64; i++) {
+                        if (dst64[i] != src64[i]) {
+                            if (first == n64) first = i;
+                            last = i;
+                        }
+                    }
+                    if (first < n64) {
+                        memcpy(dst64 + first, src64 + first, (last - first + 1) * sizeof(u64));
+                        glBufferSubData(GL_UNIFORM_BUFFER,
+                                        (GLintptr)(offsetof(GlVPConstUBO, vp_c) + first * sizeof(u64)),
+                                        (GLsizeiptr)((last - first + 1) * sizeof(u64)),
+                                        dst64 + first);
+                    }
+                }
+                if (pos_changed) {
+                    s_gl.vp_ubo_cpu.vp_posscale[0]  = 1.0f;
+                    s_gl.vp_ubo_cpu.vp_posscale[1]  = y_scale;
+                    s_gl.vp_ubo_cpu.vp_posscale[2]  = z_scale;
+                    s_gl.vp_ubo_cpu.vp_posscale[3]  = 1.0f;
+                    s_gl.vp_ubo_cpu.vp_posoffset[0] = 0.0f;
+                    s_gl.vp_ubo_cpu.vp_posoffset[1] = 0.0f;
+                    s_gl.vp_ubo_cpu.vp_posoffset[2] = z_off;
+                    s_gl.vp_ubo_cpu.vp_posoffset[3] = 0.0f;
+                    glBufferSubData(GL_UNIFORM_BUFFER,
+                                    (GLintptr)offsetof(GlVPConstUBO, vp_posscale),
+                                    (GLsizeiptr)(sizeof(s_gl.vp_ubo_cpu.vp_posscale) + sizeof(s_gl.vp_ubo_cpu.vp_posoffset)),
+                                    s_gl.vp_ubo_cpu.vp_posscale);
+                }
+            }
             s_gl.vp_ubo_valid = 1;
             s_gl.vp_ubo_gen   = st->vp_const_gen;
         }
@@ -1547,6 +1607,7 @@ static void gl_submit_common(const rsx_state* st, size_t nverts, size_t nindices
             s_gl.vbo_pos = GL_VBO_RING_VERTS;
         }
     }
+    u32 ts3 = SDL_GetTicks();
     if (nindices > 0) {
         if (nindices <= GL_EBO_RING_CAP) {
             if (s_gl.ebo_pos + nindices > GL_EBO_RING_CAP) {
@@ -1567,6 +1628,8 @@ static void gl_submit_common(const rsx_state* st, size_t nverts, size_t nindices
         glDrawArrays(GL_TRIANGLES, base_vert, (GLsizei)nverts);
     }
     u32 dt_ms = SDL_GetTicks() - ts0;
+    s_gl.prof_s_vbo += (ts3 - ts2);
+    s_gl.prof_s_draw += (SDL_GetTicks() - ts3);
     s_gl.prof_submit_ms += dt_ms;
     if (prg) { prg->prof_ms += dt_ms; prg->prof_calls++; }
     if (st->transform_program_start == 185u && st->surface_color_offset[0] == 0x00870000u) {
@@ -2208,12 +2271,12 @@ static void gl_present(void* ud, u32 buffer_id)
     (void)ud; (void)buffer_id;
     if (!s_gl.inited) return;
     if (s_gl.prof_draws > 50 || s_gl.prof_submit_ms > 100 || s_gl.prof_tex_ms > 100) {
-        fprintf(stderr, "[GL-PROF] draws=%u verts=%u rt_binds=%u tex_up=%u(%ums) fetch=%ums(mm=%u,pr=%u,ev=%u) submit=%ums skip_v0=%u slow_v=%u big_span=%u\n",
+        fprintf(stderr, "[GL-PROF] draws=%u verts=%u rt_binds=%u tex_up=%u(%ums) fetch=%ums(mm=%u,pr=%u,ev=%u) submit=%ums(prg=%u,vbo=%u,drw=%u,miss=%u) skip_v0=%u\n",
                 s_gl.prof_draws, s_gl.prof_verts, s_gl.prof_rt_binds,
                 s_gl.prof_tex_uploads, s_gl.prof_tex_ms, s_gl.prof_fetch_ms,
                 s_gl.prof_f_mm, s_gl.prof_f_prep, s_gl.prof_f_emitv,
-                s_gl.prof_submit_ms, s_gl.prof_skip_v0,
-                s_gl.prof_slow_verts, s_gl.prof_big_span);
+                s_gl.prof_submit_ms, s_gl.prof_s_prog, s_gl.prof_s_vbo, s_gl.prof_s_draw, s_gl.prof_prog_miss,
+                s_gl.prof_skip_v0);
         for (int top = 0; top < 3; top++) {
             int best = -1;
             for (int i = 0; i < GL_PROG_CACHE_SIZE; i++) {
@@ -2238,6 +2301,7 @@ static void gl_present(void* ud, u32 buffer_id)
     s_gl.prof_draws = s_gl.prof_verts = s_gl.prof_tex_uploads = s_gl.prof_skip_v0 = 0;
     s_gl.prof_slow_verts = s_gl.prof_big_span = 0;
     s_gl.prof_f_mm = s_gl.prof_f_prep = s_gl.prof_f_emitv = s_gl.prof_f_emite = 0;
+    s_gl.prof_s_prog = s_gl.prof_s_vbo = s_gl.prof_s_draw = s_gl.prof_prog_miss = 0;
     s_gl.prof_tex_ms = s_gl.prof_fetch_ms = s_gl.prof_submit_ms = s_gl.prof_rt_binds = 0;
     s_gl.last_rt_valid = 0;
     s_gl.gl_state_valid = 0;

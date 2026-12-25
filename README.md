@@ -20,8 +20,9 @@
 </div>
 
 <p align="center">
-  <img src="assets/preview.png" alt="RC-tod-nx Title Screen running on Nintendo Switch OpenGL 4.3" width="48%" />
-  <img src="assets/metropolis_3d.png" alt="Ratchet & Clank rendering in 3D Metropolis on Switch OpenGL 4.3" width="48%" />
+  <img src="assets/preview.png" alt="RC-tod-nx Title Screen running on Nintendo Switch OpenGL 4.3" width="32%" />
+  <img src="assets/metropolis_3d.png" alt="Ratchet & Clank rendering in 3D Metropolis on Switch OpenGL 4.3" width="32%" />
+  <img src="assets/metropolis_plaza.jpg" alt="Ratchet walking across sunlit Metropolis plaza on Switch OpenGL 4.3" width="32%" />
 </p>
 
 ---
