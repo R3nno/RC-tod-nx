@@ -29,7 +29,7 @@
   <p>
     <img src="assets/preview.jpg" alt="Title Screen running around ~30-40 FPS" width="30%" />
     <img src="assets/pause_menu.jpg" alt="Pause Menu running at 60 FPS" width="30%" />
-    <img src="assets/metropolis_3d.png" alt="Indoor Metropolis room with waterfall on Switch OpenGL 4.3" width="30%" />
+    <img src="assets/metropolis_gadgetron.jpg" alt="Ratchet & Clank in 3D Metropolis with Gadgetron Help Desk HUD" width="30%" />
   </p>
 </div>
 
@@ -49,7 +49,7 @@ Just to set expectations right away: **this game is not running at 30 or 60 FPS 
 - **Save loading & `.psarc` decompression:** `GAME.SAV` loads, Metropolis `.psarc` data (248.9 MB) unpacks on-device using ARM64 `zlib` without errors, and 3 SPURS SPU threads run across Horizon OS cores (`0..2`).
 - **Menu progress (`assets/preview.jpg`, `assets/pause_menu.jpg`):** The Pause Menu runs smoothly at **~60 FPS**, and the animated Title Screen (`l00_s00_attr_fmv.gb.bik`) improved from ~5 FPS to **~30–40 FPS** and responds cleanly to controller input.
 - **Native OpenGL 4.3 Core / EGL renderer (`switch/rsx_gl_backend.c`):** Translates PS3 NV40 vertex and fragment programs (`rsx_vp_glsl.c` / `rsx_fp_glsl.c`) to GLSL 430 on the fly, including MRT, `GL_RGBA16F` offscreen targets, shared depth textures, DXT1/3/5 textures, and static VBO/EBO caching.
-- **Clean 3D Metropolis (`assets/metropolis_clean.jpg`, `assets/metropolis_3d.png`):** Tested in **Eden v0.2.1**, Metropolis renders cleanly in 1280x720 3D with Ratchet & Clank, weapons, crates, Gadgetron kiosks, dropships, waterfalls, foliage, shadows, and distant skyline.
+- **Clean 3D Metropolis (`assets/metropolis_clean.jpg`, `assets/metropolis_gadgetron.jpg`):** Tested in **Eden v0.2.1**, Metropolis renders cleanly in 1280x720 3D with Ratchet & Clank, weapons, crates, Gadgetron kiosks, dropships, foliage, shadows, HUD overlays, and distant skyline.
 - **Audio, input & Switch memory map (`switch/switch_vm.c`):** Sound outputs over Horizon OS `AudioRenderer REV4` (SDL2), controllers work through `cellPad`, and the sparse PS3 guest memory layout maps Main RAM, RSX IO/VRAM, and Raw SPU MMIO.
 
 ## What's still slow or broken
