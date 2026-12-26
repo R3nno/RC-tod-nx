@@ -39,9 +39,9 @@
 
 Just to set expectations right away: **this game is not running at 30 or 60 FPS in gameplay yet**. We just made a major breakthrough getting 3D Metropolis rendering cleanly without geometry blobs and bringing menus up to speed, and I'm actively working on improving the overall experience:
 
-- **Title Menu (with Bink video):** ~30–40 FPS
+- **Title Menu (with Bink video):** ~30–45 FPS
 - **Pause Menu:** ~60 FPS
-- **3D Gameplay (Metropolis):** ~1 FPS (very early bring-up, audio still stutters)
+- **3D Gameplay (Metropolis):** ~1.5 FPS (early bring-up, audio still stutters)
 
 ## What actually works right now
 
@@ -54,8 +54,12 @@ Just to set expectations right away: **this game is not running at 30 or 60 FPS 
 
 ## What's still slow or broken
 
-- **Low 3D gameplay framerate (~1 FPS outdoors):** Heavy outdoor Metropolis views draw ~8,500 calls (~2M verts) per frame and currently run around **~1 FPS** (~6–9 FPS indoors) while I trim down GL submit overhead, branching shader compiles, and remaining per-frame vertex emissions.
-- **Audio stuttering:** Because the Bink Title Screen runs around ~40/60 FPS and 3D Metropolis is still ~1 FPS, the game feeds audio blocks slower than real-time, causing buffer underruns until framerate reaches target speed.
+- **Low 3D gameplay framerate (~1.5 FPS outdoors):** Heavy outdoor Metropolis views draw ~8,600 calls (~2M verts) per frame and currently run around **~1.5 FPS** (~6–9 FPS indoors) due to OpenGL driver/UBO/VBO submit overhead.
+- **Audio stuttering:** Because the Bink Title Screen runs around ~40/60 FPS and 3D Metropolis is still ~1.5 FPS, the game feeds audio blocks slower than real-time, causing buffer underruns until framerate reaches target speed.
+
+## Next milestone: deko3d
+
+To push past OpenGL's per-draw overhead toward playable 30–60 FPS, the next major milestone is implementing a native **`deko3d` backend** (`rsx_deko_backend.c`) alongside compact vertex formats (`half`/`u8`/`10_10_10_2` instead of `256`-byte `GlFullVert`) and precompiled/runtime `.dksh` Maxwell shaders.
 
 ## The stack
 

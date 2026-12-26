@@ -68,6 +68,13 @@ Dit document houdt alle stappen en technische wijzigingen bij voor de Nintendo S
 - `ref/ps3recomp/runtime/syscalls/sys_ppu_thread.c`, `vm.h`, `cellGcmSys.c`, `switch_vm.c`: Switch VM-arena verkleind naar **1,44 GB** (`0x5C000000`, RSX Local VRAM verplaatst naar `0x30000000`) + `PPU_HOST_STACK_BYTES = 512 KB` → **576 MB vrij in `StackRegion`** voor Mesa/nouveau en alle 30+ PPU/SPU-threads (elimineert `ENOMEM` / `MapMemory() = InvalidMemoryRegion`)!
 - **LIVE GEVERIFIEERD IN RYUJINX:** Volledig **full-color** Title Screen (`Press the START button` + `NEW GAME | LOAD | DELETE | OPTIONS`) + **live audio** + **openingscutscene** (Ratchet & Clank bij hun spaceship)!
 
-## Volgende stap (Milestone 4)
-- **In-game 3D Metropolis verificatie** in Ryujinx (openingscutscene skippen/uitspelen → Metropolis gameplay) + eventuele shader/FBO-tuning.
-- **GitHub-branch** aanmaken op het account van de gebruiker (alleen Switch-port code + `#ifdef __SWITCH__`-patches, 0 copyrighted game-bestanden).
+## Milestone 4 — Clean 3D Metropolis & OpenGL Performance Fixes (KLAAR!)
+- `switch/rsx_vp_glsl.c`: `ARL` `(int4)floor(...)` precisie-fix (`* 1.000001`) loste alle groene/olijfkleurige geometry-ribbons op in Metropolis.
+- `switch/rsx_gl_backend.c`:
+  - `OOB-VA` guard voor `0x50600000..0x57FFFFFF` (voorkomt ~4s/frame software-MMU faults in Eden én Data Abort crashes op echte Switch-hardware) → `fetch` van `~4,190 ms` naar `~90 ms`.
+  - `dyn_vbo_track` + `vc_attr_sig` + persistent mapped coherent VBO/UBO rings (`glBufferStorage` + `glMapBufferRange`) → Metropolis van `0.2 FPS` naar `~1.5 FPS` (`1280x720`).
+- `switch/CMakeLists.txt` & `ref/ps3recomp/libs/audio/cellAudio.c`: Title Screen naar `~40–45 FPS`, Pause Menu stabiel `60 FPS`, en Switch `AUDIO_S16SYS` queue-sizing gefixt.
+
+## Volgende mijlpaal (Milestone 5) — `deko3d` Native Switch Backend (IN PROGRESS)
+- **Implementatie van `deko3d` (`rsx_deko_backend.c`):** overstappen van OpenGL 4.3 (Mesa/EGL) naar Nintendo Switch's low-level **`deko3d`** API om de duizenden losse GL draw/UBO-calls per frame weg te snijden.
+- **Compacte vertex-formats + `.dksh` Maxwell shaders:** directe hardware-formats (`f16`/`u8`/`10_10_10_2`) i.p.v. `256`-byte `GlFullVert`, zodat de port richting vloeiende **30–60 FPS** kan groeien.
