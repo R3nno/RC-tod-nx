@@ -2,15 +2,15 @@
   <img src="assets/logo.png" alt="RC-tod-nx Logo" width="128" />
   <h1>RC-tod-nx</h1>
 
-  <p><strong>A native Nintendo Switch port of <em>Ratchet &amp; Clank: Tools of Destruction</em> (PS3), built with static recompilation.</strong><br />No emulator &middot; OpenGL 4.3 Core (Mesa <code>nouveau</code>) &middot; Native ARM64</p>
+  <p><strong>A native Nintendo Switch port of <em>Ratchet &amp; Clank: Tools of Destruction</em> (PS3), built with static recompilation.</strong><br />No emulator &middot; Native <code>deko3d</code> (Maxwell / NVN) + OpenGL 4.3 Core fallback &middot; Native ARM64</p>
 
   <p>
     <img src="https://img.shields.io/badge/platform-Nintendo%20Switch%20(ARM64)-e60012?style=flat-square" alt="Nintendo Switch" />
-    <img src="https://img.shields.io/badge/renderer-OpenGL%204.3%20Core-3b82f6?style=flat-square" alt="OpenGL 4.3" />
+    <img src="https://img.shields.io/badge/renderer-deko3d%20(Maxwell)-22c55e?style=flat-square" alt="deko3d Renderer" />
     <img src="https://img.shields.io/badge/title-BCES00052%20(EU%20v1.00)-6366f1?style=flat-square" alt="BCES00052" />
-    <img src="https://img.shields.io/badge/title%20menu-~30--40%20FPS-eab308?style=flat-square" alt="Title Menu ~30-40 FPS" />
+    <img src="https://img.shields.io/badge/title%20menu-~48--60%20FPS-22c55e?style=flat-square" alt="Title Menu ~48-60 FPS" />
     <img src="https://img.shields.io/badge/pause%20menu-60%20FPS-22c55e?style=flat-square" alt="Pause Menu 60 FPS" />
-    <img src="https://img.shields.io/badge/3D%20gameplay-~1%20FPS%20(WIP)-f59e0b?style=flat-square" alt="3D Gameplay ~1 FPS" />
+    <img src="https://img.shields.io/badge/3D%20gameplay-6--15%20FPS%20(WIP)-f59e0b?style=flat-square" alt="3D Gameplay 6-15 FPS" />
     <a href="https://github.com/R3nno/RC-tod-nx/stargazers"><img src="https://img.shields.io/github/stars/R3nno/RC-tod-nx?style=flat-square" alt="Stars" /></a>
   </p>
 
@@ -23,13 +23,14 @@
   </p>
 
   <p>
-    <img src="assets/metropolis_clean.jpg" alt="Ratchet & Clank in 3D Metropolis on Nintendo Switch OpenGL 4.3" width="92%" />
+    <img src="assets/metropolis_clean.jpg" alt="Ratchet & Clank in 3D Metropolis on Nintendo Switch deko3d" width="92%" />
   </p>
 
   <p>
-    <img src="assets/preview.jpg" alt="Title Screen running around ~30-40 FPS" width="30%" />
-    <img src="assets/pause_menu.jpg" alt="Pause Menu running at 60 FPS" width="30%" />
-    <img src="assets/metropolis_gadgetron.jpg" alt="Ratchet & Clank in 3D Metropolis with Gadgetron Help Desk HUD" width="30%" />
+    <img src="assets/preview.jpg" alt="Title Screen" width="23%" />
+    <img src="assets/metropolis_indoor.jpg" alt="Metropolis waterfall room on deko3d at 13 FPS" width="23%" />
+    <img src="assets/pause_menu.jpg" alt="Pause Menu running at 60 FPS on deko3d" width="23%" />
+    <img src="assets/metropolis_gadgetron.jpg" alt="Ratchet & Clank in 3D Metropolis with Gadgetron Help Desk HUD" width="23%" />
   </p>
 </div>
 
@@ -37,34 +38,33 @@
 
 *Ratchet & Clank: Tools of Destruction* was literally the first game I ever played. Once I saw PS3 static recompilation actually becoming a thing ([`ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) and [`ps3recomp`](https://github.com/sp00nznet/ps3recomp)), I wanted to see if we could get the game running natively on **Nintendo Switch** (`devkitA64` / `libnx`).
 
-Just to set expectations right away: **this game is not running at 30 or 60 FPS in gameplay yet**. We just made a major breakthrough getting 3D Metropolis rendering cleanly without geometry blobs and bringing menus up to speed, and I'm actively working on improving the overall experience:
+Just to set expectations right away: **this game is not running at 30 or 60 FPS in heavy 3D gameplay yet**. We just switched over to a native **`deko3d`** renderer (Milestone 5 done!), pushing Metropolis outdoors from ~1.5 FPS on OpenGL up to **~6 FPS outdoors / ~13–15 FPS indoors**, with menus running smoothly:
 
-- **Title Menu (with Bink video):** ~30–45 FPS
-- **Pause Menu:** ~60 FPS
-- **3D Gameplay (Metropolis):** ~1.5 FPS (early bring-up, audio still stutters)
+- **Title Menu / Game Options (with Bink video):** ~48–60 FPS (short loading hitch when starting a New Game)
+- **Pause Menu:** 60 FPS (16.68 ms)
+- **3D Gameplay (Metropolis):** ~6 FPS outdoors (~8,500 draws/frame), ~13–15 FPS indoors
 
 ## What actually works right now
 
 - **Boots into the game on Switch ARM64:** All 12 lifted PPU chunks (32,170 functions) and 24 lifted SPU modules compile with `devkitA64` + `libnx` into a native `.nro` using inline VM fast paths (`PPU_INLINE_VM`).
-- **Save loading & `.psarc` decompression:** `GAME.SAV` loads, Metropolis `.psarc` data (248.9 MB) unpacks on-device using ARM64 `zlib` without errors, and 3 SPURS SPU threads run across Horizon OS cores (`0..2`).
-- **Menu progress (`assets/preview.jpg`, `assets/pause_menu.jpg`):** The Pause Menu runs smoothly at **~60 FPS**, and the animated Title Screen (`l00_s00_attr_fmv.gb.bik`) improved from ~5 FPS to **~30–40 FPS** and responds cleanly to controller input.
-- **Native OpenGL 4.3 Core / EGL renderer (`switch/rsx_gl_backend.c`):** Translates PS3 NV40 vertex and fragment programs (`rsx_vp_glsl.c` / `rsx_fp_glsl.c`) to GLSL 430 on the fly, including MRT, `GL_RGBA16F` offscreen targets, shared depth textures, DXT1/3/5 textures, and static VBO/EBO caching.
-- **Clean 3D Metropolis (`assets/metropolis_clean.jpg`, `assets/metropolis_gadgetron.jpg`):** Tested in **Eden v0.2.1**, Metropolis renders cleanly in 1280x720 3D with Ratchet & Clank, weapons, crates, Gadgetron kiosks, dropships, foliage, shadows, HUD overlays, and distant skyline.
+- **Save loading & `.psarc` decompression:** `GAME.SAV` loads, Metropolis `.psarc` data (248.9 MB) unpacks on-device using ARM64 `zlib` without errors, and SPURS SPU workloads run across Horizon OS cores.
+- **Native `deko3d` Maxwell renderer (`switch/rsx_deko_backend.c`):** Replaces the OpenGL 4.3 driver bottleneck with direct command lists (`DkCmdBuf`), precompiled `.dksh` shaders, ARM64 NEON packed vertex decoding, `CpuCached` memblocks with explicit cache flushes, static VB/IB/raw-IB caches, MRT/`RGBA16F` offscreen targets, shared depth textures, DXT1/3/5 textures, and hardware YUV→RGB Bink playback (OpenGL 4.3 backend `rsx_gl_backend.c` remains available via `build_switch.sh`).
+- **Clean 3D Metropolis & Pause Menu (`assets/metropolis_clean.jpg`, `assets/metropolis_indoor.jpg`, `assets/pause_menu.jpg`):** Tested in **Eden v0.2.1**, Metropolis renders cleanly in 1280×720 3D with Ratchet & Clank, explosions, dropships, foliage, water shaders, shadows, HUD overlays, and a locked **60 FPS** Pause Menu.
 - **Audio, input & Switch memory map (`switch/switch_vm.c`):** Sound outputs over Horizon OS `AudioRenderer REV4` (SDL2), controllers work through `cellPad`, and the sparse PS3 guest memory layout maps Main RAM, RSX IO/VRAM, and Raw SPU MMIO.
 
 ## What's still slow or broken
 
-- **Low 3D gameplay framerate (~1.5 FPS outdoors):** Heavy outdoor Metropolis views draw ~8,600 calls (~2M verts) per frame and currently run around **~1.5 FPS** (~6–9 FPS indoors) due to OpenGL driver/UBO/VBO submit overhead.
-- **Audio stuttering:** Because the Bink Title Screen runs around ~40/60 FPS and 3D Metropolis is still ~1.5 FPS, the game feeds audio blocks slower than real-time, causing buffer underruns until framerate reaches target speed.
+- **3D gameplay framerate (~6 FPS outdoors, ~13–15 FPS indoors):** Even with `deko3d` cutting GPU driver overhead, Metropolis outdoors still hits ~8,600 draw calls / ~450k dynamic Edge vertices per frame (`~40 ms/frame` CPU vertex packing + `~14 ms` vertex constants), while the main PPU thread (`t1`, partly compiled at `-O1`) + SPURS workers take `~60–90 ms/frame`.
+- **Main Menu Start spike & audio stuttering:** Starting a New Game has a ~1.3s synchronous decompression/init hitch on the main thread, and 3D gameplay feeds audio slower than real-time at 6–15 FPS, causing audio stuttering until gameplay hits target framerate.
 
-## Next milestone: deko3d
+## Current milestone: deko3d implemented
 
-To push past OpenGL's per-draw overhead toward playable 30–60 FPS, the next major milestone is implementing a native **`deko3d` backend** (`rsx_deko_backend.c`) alongside compact vertex formats (`half`/`u8`/`10_10_10_2` instead of `256`-byte `GlFullVert`) and precompiled/runtime `.dksh` Maxwell shaders.
+`deko3d` (`rsx_deko_backend.c` + `build_deko.sh`) is now live and verified in-game on Metropolis! Next phase shifts to pushing CPU/PPU (`-O2`) and GPU-side vertex format bottlenecks toward playable 30+ FPS.
 
 ## The stack
 
 - **Toolchain:** `devkitPro` / `devkitA64` (GCC 16.1, ARM64 Cortex-A57) + `libnx`
-- **Graphics:** Native Switch EGL 1.4 + OpenGL 4.3 Core (Mesa `nouveau`)
+- **Graphics:** Native Switch **`deko3d`** (`build_deko.sh`) + OpenGL 4.3 Core fallback (`build_switch.sh`)
 - **Audio & Input:** `switch-sdl2` (`AudioRenderer REV4` + `GameController`)
 - **Recomp Base:** [`Re-TeRo17/ratchet-tod-recomp`](https://github.com/Re-TeRo17/ratchet-tod-recomp) & [`sp00nznet/ps3recomp`](https://github.com/sp00nznet/ps3recomp)
 
@@ -85,10 +85,10 @@ There are **zero** copyrighted game files in this repo — no `EBOOT.BIN`/`EBOOT
 
 ## Next up
 
-- Push 3D Metropolis gameplay from ~1 FPS toward playable speed (cut GL submit/draw overhead & branching VP stalls)
-- Bring Title Screen Bink decoding from ~40 FPS to 60 FPS so menu audio stops underrunning
-- Test and tune real Nintendo Switch hardware performance
-- Write proper build instructions once the game is playable
+- Compile hot lifted PPU chunks (`ppu_recomp_000..003.cpp`) at `-O2` instead of `-O1` to cut the ~60–90 ms/frame main-thread bottleneck
+- Move remaining CPU vertex attribute unpacking (`dk_emit_verts_packed`) to hardware vertex formats / GPU-side decoding (`~40 ms/frame` savings)
+- Eliminate the ~1.3s New Game loading hitch and bring 3D gameplay audio in sync without underruns
+- Test and tune real Nintendo Switch hardware performance and write full build instructions once playable
 
 <div align="center">
   <br />

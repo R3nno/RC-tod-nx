@@ -65,13 +65,19 @@ if(BUILD_TOD_SWITCH AND EXISTS "${RECOMP_DIR}/ppu_recomp.h")
         "${CMAKE_CURRENT_SOURCE_DIR}/../ref/src/kernel/edgezlib_native.cpp"
     )
 
+    option(USE_DEKO3D "Use native deko3d RSX backend instead of OpenGL" OFF)
+    if(USE_DEKO3D)
+        set(RSX_BACKEND_SRCS rsx_deko_backend.c rsx_vp_glsl.c rsx_fp_glsl.c)
+        set(RSX_BACKEND_LIBS deko3d)
+    else()
+        set(RSX_BACKEND_SRCS switch_egl.c rsx_gl_backend.c rsx_vp_glsl.c rsx_fp_glsl.c)
+        set(RSX_BACKEND_LIBS EGL glad glapi drm_nouveau)
+    endif()
+
     add_executable(tod_switch
         tod_main.cpp
         switch_vm.c
-        switch_egl.c
-        rsx_gl_backend.c
-        rsx_vp_glsl.c
-        rsx_fp_glsl.c
+        ${RSX_BACKEND_SRCS}
         switch_stubs.c
         ${PPU_SCAFFOLD}
         ${PPU_RECOMP_SOURCES}
@@ -90,16 +96,33 @@ if(BUILD_TOD_SWITCH AND EXISTS "${RECOMP_DIR}/ppu_recomp.h")
         "${CMAKE_CURRENT_SOURCE_DIR}/compat"
     )
 
-    # Optimize runtime/OpenGL/SPU for speed (-O2), but keep the 12 huge lifted
-    # PPU chunks compact (-Os) so Ryujinx 1.4.0 never hits its 256 MB JIT-cache
-    # expansion bug (UnmanagedCallersOnly crash) when entering Metropolis!
+    # Inline VM fast-path + AArch64 -O1 codegen for lifted PPU chunks (avoids GCC's
+    # multi-15m -O2 quadratic pass on 40-52 MB TUs while keeping fast code + compact .text).
     target_compile_options(tod_switch PRIVATE
         -O2 -mcpu=cortex-a57 -g0 -w
         $<$<COMPILE_LANGUAGE:C>:-include;switch_preinclude.h>
     )
-    set_source_files_properties(${PPU_RECOMP_SOURCES} PROPERTIES COMPILE_OPTIONS "-Os;-g0;-w")
+    set_source_files_properties(${SPU_RECOMP_SOURCES} PROPERTIES
+        COMPILE_OPTIONS "-O2;-mcpu=cortex-a57;-ffp-contract=off;-fwrapv;-fno-math-errno;-fomit-frame-pointer;-g0;-w"
+        COMPILE_DEFINITIONS "SPU_RZ_FP_TLS"
+    )
+    set_source_files_properties(${PPU_RECOMP_SOURCES} PROPERTIES
+        COMPILE_OPTIONS "-O1;-mcpu=cortex-a57;-ffp-contract=off;-fwrapv;-fno-math-errno;-finline-functions;-ftree-vectorize;-fpeephole2;-fomit-frame-pointer;-g0;-w"
+        COMPILE_DEFINITIONS "PPU_INLINE_VM"
+    )
+    foreach(_ppu_src ${PPU_RECOMP_SOURCES})
+        if(_ppu_src MATCHES "ppu_recomp_0(0[4-9]|1[0-1])\\.cpp$")
+            set_source_files_properties("${_ppu_src}" PROPERTIES
+                COMPILE_OPTIONS "-O2;-mcpu=cortex-a57;-ffp-contract=off;-fwrapv;-fno-math-errno;-g0;-w"
+            )
+        endif()
+    endforeach()
 
-    target_link_libraries(tod_switch PRIVATE ps3recomp_runtime EGL glad glapi drm_nouveau)
+    target_link_libraries(tod_switch PRIVATE ps3recomp_runtime ${RSX_BACKEND_LIBS})
+    if(USE_DEKO3D)
+        target_compile_definitions(tod_switch PRIVATE USE_DEKO3D=1)
+        target_link_options(tod_switch PRIVATE -Wl,--wrap=_ZN2dk6detail5Queue12setupEnginesEv)
+    endif()
 
     if(NINTENDO_SWITCH)
         nx_generate_nacp(tod_switch.nacp

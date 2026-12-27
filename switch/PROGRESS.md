@@ -58,6 +58,14 @@ This document tracks all milestones and technical changes for the Nintendo Switc
   - Added `dyn_vbo_track`, `vc_attr_sig`, and persistent mapped coherent VBO/UBO rings (`glBufferStorage` + `glMapBufferRange`), lifting Metropolis from `0.2 FPS` to `~1.5 FPS` (`1280x720`).
 - `switch/CMakeLists.txt` & `ref/ps3recomp/libs/audio/cellAudio.c`: Title Menu runs at `~30–45 FPS`, Pause Menu at `60 FPS`, and Switch `AUDIO_S16SYS` buffer sizing is fixed.
 
-## Next Milestone (Milestone 5) — `deko3d` Native Switch Backend (In Progress)
-- **Implementing `deko3d` (`rsx_deko_backend.c`):** moving from OpenGL 4.3 (Mesa/EGL) to Nintendo Switch's low-level **`deko3d`** API to eliminate per-draw GL driver and UBO/VBO submit overhead.
-- **Compact vertex formats + `.dksh` Maxwell shaders:** native hardware vertex formats (`f16`/`u8`/`10_10_10_2`) instead of `256`-byte `GlFullVert` so the port can push toward smooth **30–60 FPS** gameplay.
+## Milestone 5 — `deko3d` Native Switch Backend (Done)
+- Implemented `switch/rsx_deko_backend.c` + `switch/build_deko.sh` (`USE_DEKO3D=1`), replacing OpenGL 4.3 / Mesa driver overhead with Switch's low-level **`deko3d`** command buffer API (`DkCmdBuf`, `DkQueue`, `DkSwapchain`).
+- **Maxwell `.dksh` shader pipeline & caching:** Added `deko_shaders_bin.h`, `dk_resolve_shaders`, FNV shader cache (`DK_SH_CACHE_SIZE`) with `fp_head`/`vp_head`/`sh_gen` invalidation, and `s_dk.vp_in_mask` input pruning so only live vertex attributes are packed.
+- **ARM64 NEON vertex packing & GPU caching:** Implemented `dk_emit_verts_packed` NEON fast paths (`F32`, `F16`x2/x3/x4, `S16_NORM`, `S16`, `U8_NORM`), zero-stride attribute broadcast, static `quad_ib_gpu`/`qstrip_ib_gpu` index buffers, `vb_mem`/`ib_mem`/raw-IB hash caches, and `DkMemBlockFlags_CpuCached` with aligned `dkMemBlockFlushCpuCache` flushes.
+- **RSX FIFO & SPU runtime speedups:** Added `rsx_sw_vdata_one` and restored `NV4097_SET_ZSTENCIL_CLEAR_VALUE` / `NV4097_SET_COLOR_CLEAR_VALUE` / `NV4097_CLEAR_SURFACE` in `rsx_sw_fast_one`, `shader_dirty` tracking for `SET_TRANSFORM_PROGRAM` / `SET_TRANSFORM_BRANCH_BITS`, and `g_spu_fast_fp` in `spu__nv_rz_fin`.
+- **Verified in Eden v0.2.1:** 3D Metropolis renders cleanly at **~6 FPS outdoors / ~13–15 FPS indoors** (up ~4x from ~1.5 FPS on OpenGL), Game Options runs smoothly, and the Pause Menu hits a locked **60 FPS (16.68 ms)**.
+
+## Milestone 6 — Phase 2 CPU, GPU Vertex & Audio Timing Optimization (Next Up)
+- Compile remaining `-O1` PPU chunks (`ppu_recomp_000..003.cpp`) at `-O2` to address the `t1` + SPURS main-thread limit (`~57–90 ms/frame`).
+- Offload dynamic Edge Geometry vertex decoding (`~450k verts/frame`, `~40 ms/frame`) from CPU packing to native GPU vertex formats / compute or shader byte-swap.
+- Eliminate the ~1.3s Start-button hitch on Main Menu and stabilize 3D gameplay audio timing.

@@ -108,14 +108,19 @@ static const char* try_convert_cc_vec_cmp(const char* p, StrBuf* out)
     const char* fn = cmp_op_to_glsl(op_p, &op_len);
     if (!fn) return NULL;
     const char* rhs_p = skip_spaces(op_p + op_len);
-    if (strncmp(rhs_p, "(float4)0)", 10) != 0) return NULL;
+    size_t rhs_len = 0;
+    if (strncmp(rhs_p, "(float4)0.0)", 12) == 0) rhs_len = 12;
+    else if (strncmp(rhs_p, "(float4)0)", 10) == 0) rhs_len = 10;
+    else if (strncmp(rhs_p, "0.0)", 4) == 0) rhs_len = 4;
+    else if (strncmp(rhs_p, "0)", 2) == 0) rhs_len = 2;
+    else return NULL;
 
     sb_append(out, "vec4(");
     sb_append(out, fn);
     sb_append(out, "(");
     sb_append_n(out, s, (size_t)(lhs_end - s));
     sb_append(out, ", vec4(0.0)))");
-    return rhs_p + 10;
+    return rhs_p + rhs_len;
 }
 
 /* Match `(float4)((A) <op> (B))` -> `vec4(fn((A), (B)))` */
@@ -160,7 +165,7 @@ static const char* try_convert_vec_cmp(const char* p, StrBuf* out)
 /* Match `any(ccN.<swz> <op> (float4)0)` -> `any(fn(ccN.<swz>, vec4(0.0)))` */
 static const char* try_convert_any_cc(const char* p, StrBuf* out)
 {
-    if (strncmp(p, "any(cc", 6) != 0) return NULL;
+    if (strncmp(p, "any(cc", 6) != 0 && strncmp(p, "any((cc", 7) != 0) return NULL;
     const char* q = p + 4;
     while (*q && *q != ' ' && *q != '<' && *q != '>' && *q != '=' && *q != '!') q++;
     const char* lhs_end = q;
@@ -169,24 +174,38 @@ static const char* try_convert_any_cc(const char* p, StrBuf* out)
     const char* fn = cmp_op_to_glsl(op_p, &op_len);
     if (!fn) return NULL;
     const char* rhs_p = skip_spaces(op_p + op_len);
-    if (strncmp(rhs_p, "(float4)0)", 10) != 0) return NULL;
+    size_t rhs_len = 0;
+    if (strncmp(rhs_p, "(float4)0.0)", 12) == 0) rhs_len = 12;
+    else if (strncmp(rhs_p, "(float4)0)", 10) == 0) rhs_len = 10;
+    else return NULL;
 
     sb_append(out, "any(");
     sb_append(out, fn);
     sb_append(out, "(");
     sb_append_n(out, p + 4, (size_t)(lhs_end - (p + 4)));
     sb_append(out, ", vec4(0.0)))");
-    return rhs_p + 10;
+    return rhs_p + rhs_len;
 }
 
-/* Match `rsx_tex[U].Sample(rsx_samp[U], ...)` / SampleLevel / SampleBias */
+/* Match `rsx_tex[U].Sample*` or `rsx_texU.Sample*` (when cubemaps active) */
 static const char* try_convert_tex_sample(const char* p, StrBuf* out)
 {
-    if (strncmp(p, "rsx_tex[", 8) != 0) return NULL;
-    char* end_u = NULL;
-    unsigned long u = strtoul(p + 8, &end_u, 10);
-    if (!end_u || end_u[0] != ']' || end_u[1] != '.') return NULL;
-    const char* m = end_u + 2;
+    if (strncmp(p, "rsx_tex", 7) != 0) return NULL;
+    unsigned long u = 0;
+    const char* m = NULL;
+    if (p[7] == '[') {
+        char* end_u = NULL;
+        u = strtoul(p + 8, &end_u, 10);
+        if (!end_u || end_u[0] != ']' || end_u[1] != '.') return NULL;
+        m = end_u + 2;
+    } else if (isdigit((unsigned char)p[7])) {
+        char* end_u = NULL;
+        u = strtoul(p + 7, &end_u, 10);
+        if (!end_u || end_u[0] != '.') return NULL;
+        m = end_u + 1;
+    } else {
+        return NULL;
+    }
     const char* gl_fn = NULL;
     size_t mlen = 0;
     if (strncmp(m, "SampleLevel(", 12) == 0)     { gl_fn = "textureLod"; mlen = 12; }
@@ -262,20 +281,23 @@ static void translate_slice(const char* start, size_t len, StrBuf* out)
 
         /* Single-target return: `return (_o == _o) ? _o : (float4)0;` */
         if (strncmp(p, "return (_o == _o) ? _o : (float4)0;", 35) == 0) {
-            sb_append(out, "o_col0 = mix(vec4(0.0), _o, equal(_o, _o)); return;");
+            sb_append(out, "{ vec4 _ac = mix(vec4(0.0), _o, equal(_o, _o)); if (rsx_alpha_fail(_ac.a)) discard; o_col0 = _ac; return; }");
             p += 35;
             continue;
         }
         /* MRT output struct */
         if (strncmp(p, "PSOutput _out;", 14) == 0) { p += 14; continue; }
-        if (strncmp(p, "return _out;", 12) == 0)   { sb_append(out, "return;"); p += 12; continue; }
+        if (strncmp(p, "return _out;", 12) == 0)   { sb_append(out, "if (rsx_alpha_fail(_rsx_mrt_a0)) discard; return;"); p += 12; continue; }
         if (strncmp(p, "_out.t", 6) == 0 && isdigit((unsigned char)p[6]) &&
             strncmp(p + 7, " = (_o", 6) == 0) {
             int t = p[6] - '0';
             const char* semi = strchr(p, ';');
             if (semi) {
-                char buf[96];
-                snprintf(buf, sizeof(buf), "o_col%d = mix(vec4(0.0), _o%d, equal(_o%d, _o%d));", t, t, t, t);
+                char buf[160];
+                if (t == 0)
+                    snprintf(buf, sizeof(buf), "o_col0 = mix(vec4(0.0), _o0, equal(_o0, _o0)); _rsx_mrt_a0 = o_col0.a;");
+                else
+                    snprintf(buf, sizeof(buf), "o_col%d = mix(vec4(0.0), _o%d, equal(_o%d, _o%d));", t, t, t, t);
                 sb_append(out, buf);
                 p = semi + 1;
                 continue;
@@ -283,13 +305,14 @@ static void translate_slice(const char* start, size_t len, StrBuf* out)
         }
 
         /* Texture sampling */
-        if (strncmp(p, "rsx_tex[", 8) == 0) {
+        if (strncmp(p, "rsx_tex", 7) == 0 && (p == tmp || !is_ident_char(p[-1])) &&
+            (p[7] == '[' || isdigit((unsigned char)p[7]))) {
             const char* next = try_convert_tex_sample(p, out);
             if (next) { p = next; continue; }
         }
 
         /* OP_KIL conditional */
-        if (strncmp(p, "any(cc", 6) == 0) {
+        if (strncmp(p, "any(cc", 6) == 0 || strncmp(p, "any((cc", 7) == 0) {
             const char* next = try_convert_any_cc(p, out);
             if (next) { p = next; continue; }
         }
@@ -351,13 +374,24 @@ static void translate_slice(const char* start, size_t len, StrBuf* out)
 
 /* Translate NV40 Fragment Program bytecode into OpenGL 4.3 Core GLSL.
  * Caller frees returned string. Returns NULL on failure. */
-char* rsx_fp_hlsl_to_glsl430(const u8* ucode, u32 max_bytes, u32 ctrl,
-                             u32 unnorm_mask, const u32 dim[16][2])
+char* rsx_fp_hlsl_to_glsl430_ex(const u8* ucode, u32 max_bytes, u32 ctrl,
+                                 u32 unnorm_mask, const u32 dim[16][2],
+                                 u32 cube_mask, u32 shadow_mask, const u8 shadow_funcs[16],
+                                 const u32 texel_ops[16])
 {
     static char hlsl[256 * 1024];
+    u32 fp_const_count = 0;
+    int has_texops = 0;
+    if (texel_ops) {
+        for (int u = 0; u < 16; u++) if (texel_ops[u]) { has_texops = 1; break; }
+    }
+    rsx_fp_set_shadow_units(shadow_mask, shadow_funcs);
     rsx_fp_set_unnorm_units(unnorm_mask, dim);
-    int rc = rsx_fp_decompile_ex(ucode, max_bytes, ctrl, 0u, hlsl, sizeof(hlsl));
+    rsx_fp_set_texel_ops(has_texops ? texel_ops : NULL);
+    int rc = rsx_fp_decompile_buffered_ex(ucode, max_bytes, ctrl, cube_mask, hlsl, sizeof(hlsl), &fp_const_count);
+    rsx_fp_set_shadow_units(0u, NULL);
     rsx_fp_set_unnorm_units(0u, NULL);
+    rsx_fp_set_texel_ops(NULL);
     if (rc <= 0) return NULL;
 
     int is_mrt = 0;
@@ -370,6 +404,44 @@ char* rsx_fp_hlsl_to_glsl430(const u8* ucode, u32 max_bytes, u32 ctrl,
         if (!main_hdr) return NULL;
         body = main_hdr + strlen("PSOutput main(PSInput input) {");
         is_mrt = 1;
+    }
+
+    /* Scan body for max r[N], max h[N], and used u_texK / rsx_shadowK / rsx_texopK */
+    int max_r = 1, max_h = 1;
+    u32 tex_mask = 0, shadow_used = 0, texop_used = 0;
+    for (const char* p = body; *p; p++) {
+        if ((p[0] == 'r' || p[0] == 'h') && p[1] == '[' && (p == body || !is_ident_char(p[-1])) && isdigit((unsigned char)p[2])) {
+            int idx = 0;
+            const char* q = p + 2;
+            while (isdigit((unsigned char)*q)) { idx = idx * 10 + (*q - '0'); q++; }
+            if (*q == ']' && idx >= 0 && idx < 48) {
+                if (p[0] == 'r' && idx + 1 > max_r) max_r = idx + 1;
+                if (p[0] == 'h' && idx + 1 > max_h) max_h = idx + 1;
+            }
+        } else if (strncmp(p, "rsx_tex[", 8) == 0 && (p == body || !is_ident_char(p[-1])) && isdigit((unsigned char)p[8])) {
+            int u = p[8] - '0';
+            if (isdigit((unsigned char)p[9])) u = u * 10 + (p[9] - '0');
+            if (u >= 0 && u < 16) tex_mask |= (1u << u);
+        } else if (strncmp(p, "rsx_tex", 7) == 0 && (p == body || !is_ident_char(p[-1])) && isdigit((unsigned char)p[7])) {
+            int u = p[7] - '0';
+            if (isdigit((unsigned char)p[8])) u = u * 10 + (p[8] - '0');
+            if (u >= 0 && u < 16) tex_mask |= (1u << u);
+        } else if (strncmp(p, "rsx_shadow", 10) == 0 && (p == body || !is_ident_char(p[-1])) && isdigit((unsigned char)p[10])) {
+            int u = p[10] - '0';
+            if (isdigit((unsigned char)p[11])) u = u * 10 + (p[11] - '0');
+            if (u >= 0 && u < 16) {
+                shadow_used |= (1u << u);
+                if (!shadow_funcs || shadow_funcs[u] != 7u) tex_mask |= (1u << u);
+            }
+        } else if (strncmp(p, "rsx_texop", 9) == 0 && (p == body || !is_ident_char(p[-1])) && isdigit((unsigned char)p[9])) {
+            int u = p[9] - '0';
+            if (isdigit((unsigned char)p[10])) u = u * 10 + (p[10] - '0');
+            if (u >= 0 && u < 16) texop_used |= (1u << u);
+        } else if (strncmp(p, "u_tex", 5) == 0 && (p == body || !is_ident_char(p[-1])) && isdigit((unsigned char)p[5])) {
+            int u = p[5] - '0';
+            if (isdigit((unsigned char)p[6])) u = u * 10 + (p[6] - '0');
+            if (u >= 0 && u < 16) tex_mask |= (1u << u);
+        }
     }
 
     StrBuf out = {0};
@@ -386,23 +458,47 @@ char* rsx_fp_hlsl_to_glsl430(const u8* ucode, u32 max_bytes, u32 ctrl,
         "layout(location=8)  in vec4 v_t5;\n"
         "layout(location=9)  in vec4 v_t6;\n"
         "layout(location=10) in vec4 v_t7;\n"
+        "layout(location=11) in vec4 v_t8;\n"
+        "layout(location=12) in vec4 v_t9;\n"
         "\n"
-        "layout(binding=0)  uniform sampler2D u_tex0;\n"
-        "layout(binding=1)  uniform sampler2D u_tex1;\n"
-        "layout(binding=2)  uniform sampler2D u_tex2;\n"
-        "layout(binding=3)  uniform sampler2D u_tex3;\n"
-        "layout(binding=4)  uniform sampler2D u_tex4;\n"
-        "layout(binding=5)  uniform sampler2D u_tex5;\n"
-        "layout(binding=6)  uniform sampler2D u_tex6;\n"
-        "layout(binding=7)  uniform sampler2D u_tex7;\n"
-        "layout(binding=8)  uniform sampler2D u_tex8;\n"
-        "layout(binding=9)  uniform sampler2D u_tex9;\n"
-        "layout(binding=10) uniform sampler2D u_tex10;\n"
-        "layout(binding=11) uniform sampler2D u_tex11;\n"
-        "layout(binding=12) uniform sampler2D u_tex12;\n"
-        "layout(binding=13) uniform sampler2D u_tex13;\n"
-        "layout(binding=14) uniform sampler2D u_tex14;\n"
-        "layout(binding=15) uniform sampler2D u_tex15;\n"
+    );
+    for (int u = 0; u < 16; u++) {
+        if (tex_mask & (1u << u)) {
+            char tbuf[80];
+            const int is_cube = ((cube_mask >> u) & 1u) && !((shadow_mask >> u) & 1u);
+            snprintf(tbuf, sizeof(tbuf), "layout(binding=%d) uniform %s u_tex%d;\n",
+                     u, is_cube ? "samplerCube" : "sampler2D", u);
+            sb_append(&out, tbuf);
+        }
+    }
+    if (fp_const_count > 0) {
+        char cbuf[160];
+        snprintf(cbuf, sizeof(cbuf),
+                 "layout(std140, binding=1) uniform FPConst {\n"
+                 "    vec4 fp_constants[%u];\n"
+                 "};\n",
+                 (unsigned)fp_const_count);
+        sb_append(&out, cbuf);
+    }
+    sb_append(&out,
+        "layout(std140, binding=2) uniform FPAlpha {\n"
+        "    vec4 u_alpha_ctrl;\n"
+        "};\n"
+        "bool rsx_alpha_fail(float a) {\n"
+        "    bool fail = false;\n"
+        "    if (u_alpha_ctrl.x >= 0.5) {\n"
+        "        int f = int(u_alpha_ctrl.y + 0.5);\n"
+        "        float r = u_alpha_ctrl.z;\n"
+        "        if (f == 0) fail = true;\n"
+        "        else if (f == 1) fail = !(a < r);\n"
+        "        else if (f == 2) fail = !(a == r);\n"
+        "        else if (f == 3) fail = !(a <= r);\n"
+        "        else if (f == 4) fail = !(a > r);\n"
+        "        else if (f == 5) fail = !(a != r);\n"
+        "        else if (f == 6) fail = !(a >= r);\n"
+        "    }\n"
+        "    return fail;\n"
+        "}\n"
         "\n"
         "layout(location=0) out vec4 o_col0;\n"
     );
@@ -431,14 +527,95 @@ char* rsx_fp_hlsl_to_glsl430(const u8* ucode, u32 max_bytes, u32 ctrl,
         "vec4  ddx(vec4 x)       { return dFdx(x); }\n"
         "vec4  ddy(vec4 x)       { return dFdy(x); }\n"
         "\n"
+    );
+    if (shadow_used) {
+        static const char* flip[8] = { ">", ">", "==", ">=", "<", "!=", "<=", ">" };
+        const int oob_lit = rsx_fp_shadow_oob_lit();
+        for (int u = 0; u < 16; u++) {
+            if (!((shadow_used >> u) & 1u)) continue;
+            const u8 fn_id = shadow_funcs ? shadow_funcs[u] : 1u;
+            char sbuf[1400];
+            if (fn_id == 7u) {
+                snprintf(sbuf, sizeof(sbuf), "vec4 rsx_shadow%d(vec3 c) { return vec4(1.0); }\n", u);
+            } else {
+                const char* op = flip[fn_id & 7u];
+                snprintf(sbuf, sizeof(sbuf),
+                    "vec4 rsx_shadow%d(vec3 c) {\n"
+                    "%s"
+                    "    ivec2 sz = textureSize(u_tex%d, 0);\n"
+                    "    vec2 st = c.xy * vec2(sz) - 0.5;\n"
+                    "    vec2 f = fract(st);\n"
+                    "    ivec2 i0 = ivec2(floor(st));\n"
+                    "    ivec2 lim = sz - 1;\n"
+                    "    ivec2 a = clamp(i0, ivec2(0), lim), b = clamp(i0 + ivec2(1), ivec2(0), lim);\n"
+                    "    vec4 d = vec4(texelFetch(u_tex%d, ivec2(a.x, a.y), 0).x, texelFetch(u_tex%d, ivec2(b.x, a.y), 0).x,\n"
+                    "                  texelFetch(u_tex%d, ivec2(a.x, b.y), 0).x, texelFetch(u_tex%d, ivec2(b.x, b.y), 0).x);\n"
+                    "    vec4 dq = floor(clamp(d, 0.0, 1.0) * 16777215.0 + 0.5);\n"
+                    "    float rq = floor(clamp(c.z, 0.0, 1.0) * 16777215.0 + 0.5);\n"
+                    "    vec4 p = vec4(rq %s dq.x ? 1.0 : 0.0, rq %s dq.y ? 1.0 : 0.0,\n"
+                    "                  rq %s dq.z ? 1.0 : 0.0, rq %s dq.w ? 1.0 : 0.0);\n"
+                    "    float v = mix(mix(p.x, p.y, f.x), mix(p.z, p.w, f.x), f.y);\n"
+                    "    return vec4(v);\n"
+                    "}\n",
+                    u, oob_lit ? "    if (c.x < 0.0 || c.x > 1.0 || c.y < 0.0 || c.y > 1.0) return vec4(1.0);\n" : "",
+                    u, u, u, u, u, op, op, op, op);
+            }
+            sb_append(&out, sbuf);
+        }
+    }
+    if (texop_used) {
+        for (int u = 0; u < 16; u++) {
+            if (!((texop_used >> u) & 1u)) continue;
+            const u32 o = texel_ops ? texel_ops[u] : 0u;
+            char fbuf[768];
+            int n = 0;
+            n += snprintf(fbuf + n, sizeof(fbuf) - n, "vec4 rsx_texop%d(vec4 v) {\n", u);
+            if (o & 0xFu) {
+                n += snprintf(fbuf + n, sizeof(fbuf) - n,
+                    "    vec4 lin = mix(v / 12.92, pow(max((v + 0.055) / 1.055, vec4(0.0)), vec4(2.4)), step(vec4(0.04045), v));\n"
+                    "    v = mix(v, lin, vec4(%u.0, %u.0, %u.0, %u.0));\n",
+                    o & 1u, (o >> 1) & 1u, (o >> 2) & 1u, (o >> 3) & 1u);
+            }
+            if (o & 0xF0u) {
+                n += snprintf(fbuf + n, sizeof(fbuf) - n,
+                    (o & 0x100u)
+                    ? "    vec4 ex = (floor(v * 65535.0 + 0.5) - 32768.0) / 32767.0;\n"
+                    : "    vec4 ex = (floor(v * 255.0 + 0.5) - 128.0) / 127.0;\n");
+                n += snprintf(fbuf + n, sizeof(fbuf) - n,
+                    "    v = mix(v, ex, vec4(%u.0, %u.0, %u.0, %u.0));\n",
+                    (o >> 4) & 1u, (o >> 5) & 1u, (o >> 6) & 1u, (o >> 7) & 1u);
+            }
+            snprintf(fbuf + n, sizeof(fbuf) - n, "    return v;\n}\n");
+            sb_append(&out, fbuf);
+        }
+    }
+    sb_append(&out,
         "void main() {\n"
         "    PSInput inp = PSInput(\n"
         "        vec4(gl_FragCoord.xyz, 1.0 / gl_FragCoord.w),\n"
         "        v_col0, v_col1, v_fog,\n"
-        "        v_t0, v_t1, v_t2, v_t3, v_t4, v_t5, v_t6, v_t7, vec4(0.0), vec4(0.0)\n"
+        "        v_t0, v_t1, v_t2, v_t3, v_t4, v_t5, v_t6, v_t7, v_t8, v_t9\n"
         "    );\n"
     );
+    if (is_mrt) sb_append(&out, "    float _rsx_mrt_a0 = 1.0;\n");
 
+    const char* loop_end = strstr(body, "h[_i] = (float4)0; }");
+    if (loop_end) {
+        body = loop_end + strlen("h[_i] = (float4)0; }");
+        char rbuf[160];
+        snprintf(rbuf, sizeof(rbuf),
+                 "\n    vec4 r[%d]; vec4 h[%d];\n"
+                 "    for (int _i = 0; _i < %d; _i++) r[_i] = vec4(0.0);\n"
+                 "    for (int _i = 0; _i < %d; _i++) h[_i] = vec4(0.0);\n",
+                 max_r, max_h, max_r, max_h);
+        sb_append(&out, rbuf);
+    }
     translate_slice(body, strlen(body), &out);
     return out.buf;
+}
+
+char* rsx_fp_hlsl_to_glsl430(const u8* ucode, u32 max_bytes, u32 ctrl,
+                             u32 unnorm_mask, const u32 dim[16][2])
+{
+    return rsx_fp_hlsl_to_glsl430_ex(ucode, max_bytes, ctrl, unnorm_mask, dim, 0u, 0u, NULL, NULL);
 }

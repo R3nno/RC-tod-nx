@@ -1,4 +1,6 @@
 #include <switch.h>
+#include <stdalign.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -137,13 +139,14 @@ int switch_mprotect(void* addr, size_t len, int prot)
         uint32_t run_chunks = c - run_start;
         size_t   run_bytes  = (size_t)run_chunks << SW_VM_CHUNK_SHIFT;
 
-        void* backing = aligned_alloc(0x1000, run_bytes);
-        if (!backing) {
+        void* raw_b = aligned_alloc(0x1000, run_bytes + 0x2000u);
+        if (!raw_b) {
             printf("[switch_vm] aligned_alloc(0x%zX) failed for off=0x%08X\n",
                    run_bytes, run_start << SW_VM_CHUNK_SHIFT);
             pthread_mutex_unlock(&s_vm_lock);
             return -1;
         }
+        void* backing = (void*)((uintptr_t)raw_b + 0x1000u);
         memset(backing, 0, run_bytes);
 
         void* dst = (void*)(s_arena_base + ((uint64_t)run_start << SW_VM_CHUNK_SHIFT));
@@ -152,7 +155,7 @@ int switch_mprotect(void* addr, size_t len, int prot)
             printf("[switch_vm] svcMapMemory(dst=0x%016llX, src=0x%016llX, sz=0x%zX) failed: 0x%X\n",
                    (unsigned long long)(uintptr_t)dst, (unsigned long long)(uintptr_t)backing,
                    run_bytes, (unsigned)rc);
-            free(backing);
+            free(raw_b);
             pthread_mutex_unlock(&s_vm_lock);
             return -1;
         }
@@ -248,4 +251,170 @@ long sysconf(int name)
 {
     (void)name;
     return 4096;
+}
+
+/* Spread Switch threads across all 3 Horizon OS application cores (0, 1, 2).
+ * By default libnx/newlib pins every pthread to Core 0, which starves SPURS
+ * SPU workers and PPU threads on a single core. */
+void switch_spread_thread_core(void)
+{
+    static uint32_t s_rr = 0;
+    s32 core = (s32)(__atomic_fetch_add(&s_rr, 1u, __ATOMIC_RELAXED) % 3u);
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 0x7u);
+}
+
+static int ptr_has_clean_heap(const void* p, size_t sz)
+{
+    u64 addr = (u64)(uintptr_t)p;
+    u64 end  = addr + (u64)sz;
+    while (addr < end) {
+        MemoryInfo mi = {0}; u32 pi = 0;
+        if (R_FAILED(svcQueryMemory(&mi, &pi, addr))) return 0;
+        if (mi.type != MemType_Heap || mi.attr != 0 || (mi.perm & Perm_Rw) != Perm_Rw) return 0;
+        u64 next = mi.addr + mi.size;
+        if (next <= addr) return 0;
+        addr = next;
+    }
+    return 1;
+}
+
+static void switch_quarantine_device_heap(const char* tag)
+{
+    static const size_t sizes[] = {
+        1024u * 1024u, 512u * 1024u, 256u * 1024u, 128u * 1024u,
+        64u * 1024u, 32u * 1024u, 16u * 1024u, 4u * 1024u
+    };
+    size_t held_bytes = 0;
+    int held_cnt = 0;
+    for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+        size_t sz = sizes[si];
+        void* clean[32];
+        int n_clean = 0;
+        for (int it = 0; it < 1024 && n_clean < 16 && held_bytes < 16u * 1024u * 1024u; it++) {
+            void* p = aligned_alloc(0x1000, sz);
+            if (!p) break;
+            if (ptr_has_clean_heap(p, sz)) {
+                clean[n_clean++] = p;
+            } else {
+                /* Intentionally keep poisoned attr!=0 chunk claimed forever */
+                held_cnt++;
+                held_bytes += sz;
+                n_clean = 0;
+            }
+        }
+        for (int k = 0; k < n_clean; k++) free(clean[k]);
+    }
+    if (held_cnt > 0) {
+        fprintf(stderr, "[mem:%s] quarantined %d non-clean heap chunks (%zu KB)\n",
+                tag, held_cnt, held_bytes >> 10);
+    }
+}
+
+static void switch_sigabrt_handler(int sig)
+{
+    fprintf(stderr, "\n[CRASH-SIGNAL] signal=%d received!\n", sig);
+    fflush(stderr);
+    _Exit(128 + sig);
+}
+
+static void switch_atexit_handler(void)
+{
+    fprintf(stderr, "\n[EXIT] atexit handler reached\n");
+    fflush(stderr);
+}
+
+void switch_log_mem(const char* tag)
+{
+    static int s_handlers_reg = 0;
+    if (!s_handlers_reg) {
+        s_handlers_reg = 1;
+        signal(SIGABRT, switch_sigabrt_handler);
+        signal(SIGSEGV, switch_sigabrt_handler);
+        atexit(switch_atexit_handler);
+    }
+    static int s_vma_dumped = 0;
+    switch_quarantine_device_heap(tag);
+    u64 tot = 0, used = 0;
+    svcGetInfo(&tot, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    void* tm = malloc(1024 * 1024);
+    void* sv = NULL;
+    virtmemLock();
+    sv = virtmemFindStack(512 * 1024, 0x1000);
+    virtmemUnlock();
+    fprintf(stderr, "[mem:%s] used=%llu/%llu MB | malloc(1M)=%p | findStack(512K)=%p\n",
+            tag, (unsigned long long)(used >> 20), (unsigned long long)(tot >> 20), tm, sv);
+    free(tm);
+    {
+        void* st = aligned_alloc(0x1000, 256 * 1024);
+        MemoryInfo mi = {0}; u32 pi = 0;
+        if (st) svcQueryMemory(&mi, &pi, (u64)(uintptr_t)st);
+        virtmemLock();
+        void* mir = virtmemFindStack(256 * 1024, 0x1000);
+        Result mrc = (st && mir) ? svcMapMemory(mir, st, 256 * 1024) : (Result)-1;
+        virtmemUnlock();
+        MemoryInfo mi2 = {0};
+        if (mir) svcQueryMemory(&mi2, &pi, (u64)(uintptr_t)mir);
+        fprintf(stderr, "[mem:%s] st=%p(type=0x%X,perm=0x%X,attr=0x%X,base=0x%llX,sz=0x%llX) mir=%p(type=0x%X,base=0x%llX,sz=0x%llX) map=0x%X\n",
+                tag, st, mi.type, mi.perm, mi.attr, (unsigned long long)mi.addr, (unsigned long long)mi.size,
+                mir, mi2.type, (unsigned long long)mi2.addr, (unsigned long long)mi2.size, (unsigned)mrc);
+        if (R_SUCCEEDED(mrc)) {
+            Handle th = INVALID_HANDLE;
+            Result crc = svcCreateThread(&th, (ThreadFunc)switch_spread_thread_core, NULL,
+                                         (void*)((uintptr_t)mir + 256 * 1024), 0x2C, -2);
+            fprintf(stderr, "[mem:%s] svcCreateThread=0x%X\n", tag, (unsigned)crc);
+            if (R_SUCCEEDED(crc)) svcCloseHandle(th);
+            svcUnmapMemory(mir, st, 256 * 1024);
+        }
+        free(st);
+    }
+    if (s_vma_dumped < 2) {
+        s_vma_dumped++;
+        u64 addr = 0;
+        int n = 0;
+        while (n < 64) {
+            MemoryInfo vmi = {0}; u32 vpi = 0;
+            if (R_FAILED(svcQueryMemory(&vmi, &vpi, addr))) break;
+            if (vmi.type != MemType_Unmapped) {
+                fprintf(stderr, "  [vma] 0x%010llX..0x%010llX sz=0x%08llX type=0x%02X perm=0x%X attr=0x%X\n",
+                        (unsigned long long)vmi.addr, (unsigned long long)(vmi.addr + vmi.size),
+                        (unsigned long long)vmi.size, vmi.type, vmi.perm, vmi.attr);
+                n++;
+            }
+            u64 next = vmi.addr + vmi.size;
+            if (next <= addr) break;
+            addr = next;
+        }
+    }
+    fflush(stderr);
+}
+
+alignas(16) u8 __nx_exception_stack[0x4000];
+u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
+u32 __nx_exception_ignoredebug = 1;
+
+void __libnx_exception_handler(ThreadExceptionDump* ctx)
+{
+    MemoryInfo mi = {0}; u32 pi = 0;
+    svcQueryMemory(&mi, &pi, (u64)(uintptr_t)&switch_log_mem);
+    u64 base = mi.addr;
+    fprintf(stderr, "\n[CRASH] desc=0x%X pc=0x%llX (+0x%llX) lr=0x%llX (+0x%llX) sp=0x%llX fp=0x%llX far=0x%llX esr=0x%X\n",
+            ctx->error_desc,
+            (unsigned long long)ctx->pc.x, (unsigned long long)(ctx->pc.x - base),
+            (unsigned long long)ctx->lr.x, (unsigned long long)(ctx->lr.x - base),
+            (unsigned long long)ctx->sp.x, (unsigned long long)ctx->fp.x,
+            (unsigned long long)ctx->far.x, ctx->esr);
+    u64 fp = ctx->fp.x;
+    for (int i = 0; i < 10 && fp > 0x10000 && (fp & 7) == 0; i++) {
+        MemoryInfo fmi = {0}; u32 fpi = 0;
+        if (R_FAILED(svcQueryMemory(&fmi, &fpi, fp)) || fmi.type == 0 || (fmi.perm & Perm_R) == 0) break;
+        if (fp + 16 > fmi.addr + fmi.size) break;
+        u64 next_fp = ((const u64*)(uintptr_t)fp)[0];
+        u64 ret_lr  = ((const u64*)(uintptr_t)fp)[1];
+        fprintf(stderr, "[CRASH] bt#%d lr=0x%llX (+0x%llX)\n",
+                i, (unsigned long long)ret_lr, (unsigned long long)(ret_lr - base));
+        if (next_fp <= fp) break;
+        fp = next_fp;
+    }
+    fflush(stderr);
 }

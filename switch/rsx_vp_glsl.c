@@ -110,6 +110,42 @@ char* rsx_vp_hlsl_to_glsl430(const u8* ucode, u32 max_bytes, u32 start_slot, u32
     if (!main_hdr) return NULL;
     const char* body = main_hdr + strlen("VSOutput main(VSInput input) {");
 
+    /* Find highest static vp_c[k] referenced so we only bind/upload used constants.
+     * Any dynamic index (e.g. vp_c[(base + a0.x) & 511u]) keeps the full 512 slots. */
+    u32 max_c = 1u;
+    const char* sc = body;
+    while ((sc = strstr(sc, "vp_c[")) != NULL) {
+        sc += 5;
+        if (*sc >= '0' && *sc <= '9') {
+            u32 idx = 0;
+            while (*sc >= '0' && *sc <= '9') {
+                idx = idx * 10u + (u32)(*sc - '0');
+                sc++;
+            }
+            if (*sc == ']' && idx < 512u) {
+                if (idx + 1u > max_c) max_c = idx + 1u;
+                continue;
+            }
+        }
+        max_c = 512u;
+        break;
+    }
+    if (max_c < 512u) {
+        u32 blk = (32u + max_c * 16u + 255u) & ~255u;
+        u32 aligned_c = (blk - 32u) / 16u;
+        if (aligned_c > 512u) aligned_c = 512u;
+        max_c = aligned_c;
+    }
+
+    char ubo_decl[160];
+    snprintf(ubo_decl, sizeof(ubo_decl),
+             "layout(std140, binding=0) uniform VPConst {\n"
+             "    vec4 vp_posscale;\n"
+             "    vec4 vp_posoffset;\n"
+             "    vec4 vp_c[%u];\n"
+             "};\n",
+             (unsigned)max_c);
+
     StrBuf out = {0};
     sb_append(&out,
         "#version 430 core\n"
@@ -141,12 +177,12 @@ char* rsx_vp_hlsl_to_glsl430(const u8* ucode, u32 max_bytes, u32 start_slot, u32
         "layout(location=8)  out vec4 v_t5;\n"
         "layout(location=9)  out vec4 v_t6;\n"
         "layout(location=10) out vec4 v_t7;\n"
-        "\n"
-        "layout(std140, binding=0) uniform VPConst {\n"
-        "    vec4 vp_c[512];\n"
-        "    vec4 vp_posscale;\n"
-        "    vec4 vp_posoffset;\n"
-        "};\n"
+        "layout(location=11) out vec4 v_t8;\n"
+        "layout(location=12) out vec4 v_t9;\n"
+        "out gl_PerVertex { vec4 gl_Position; };\n"
+        "\n");
+    sb_append(&out, ubo_decl);
+    sb_append(&out,
         "\n"
         "struct VSInput {\n"
         "    vec4 a0, a1, a2, a3, a4, a5, a6, a7;\n"
@@ -182,6 +218,7 @@ char* rsx_vp_hlsl_to_glsl430(const u8* ucode, u32 max_bytes, u32 start_slot, u32
                 "    v_col0 = Out.col0; v_col1 = Out.col1; v_fog = Out.fog;\n"
                 "    v_t0 = Out.t0; v_t1 = Out.t1; v_t2 = Out.t2; v_t3 = Out.t3;\n"
                 "    v_t4 = Out.t4; v_t5 = Out.t5; v_t6 = Out.t6; v_t7 = Out.t7;\n"
+                "    v_t8 = Out.t8; v_t9 = Out.t9;\n"
                 "    return;");
             p += 11;
             continue;
@@ -203,7 +240,8 @@ char* rsx_vp_hlsl_to_glsl430(const u8* ucode, u32 max_bytes, u32 start_slot, u32
         if (strncmp(p, "(float4)(", 9) == 0) { sb_append(&out, "vec4(");     p += 9; continue; }
         if (strncmp(p, "(int4)(", 7) == 0)   { sb_append(&out, "ivec4(");    p += 7; continue; }
 
-        /* `(int4)floor(...)` -> `ivec4(floor(...))` */
+        /* `(int4)floor(...)` -> `ivec4(floor(vec4(...) * 1.000001) * 1.000001)` so Mesa/Eden
+         * cannot fold abs/floor into F2I.S32.F32.FLOOR (which mis-negates a0.x). */
         if (strncmp(p, "(int4)floor(", 12) == 0) {
             const char* q = p + 12;
             int depth = 1;
@@ -212,9 +250,10 @@ char* rsx_vp_hlsl_to_glsl430(const u8* ucode, u32 max_bytes, u32 start_slot, u32
                 else if (*q == ')') depth--;
                 q++;
             }
-            sb_append(&out, "ivec4(floor(");
-            sb_append_n(&out, p + 12, (size_t)(q - (p + 12)));
-            sb_append(&out, ")");
+            size_t inner_len = (q > p + 12) ? (size_t)(q - (p + 12) - 1) : 0u;
+            sb_append(&out, "ivec4(floor(vec4(");
+            sb_append_n(&out, p + 12, inner_len);
+            sb_append(&out, ") * 1.000001) * 1.000001)");
             p = q;
             continue;
         }
