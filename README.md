@@ -54,8 +54,8 @@ Just to set expectations right away: **this game is not running at 30 or 60 FPS 
 
 ## What's still slow or broken
 
-- **3D gameplay framerate (~6 FPS outdoors, ~13–15 FPS indoors):** Even with `deko3d` cutting GPU driver overhead, Metropolis outdoors still hits ~8,600 draw calls / ~450k dynamic Edge vertices per frame (`~40 ms/frame` CPU vertex packing + `~14 ms` vertex constants), while the main PPU thread (`t1`, partly compiled at `-O1`) + SPURS workers take `~60–90 ms/frame`.
-- **Main Menu Start spike & audio stuttering:** Starting a New Game has a ~1.3s synchronous decompression/init hitch on the main thread, and 3D gameplay feeds audio slower than real-time at 6–15 FPS, causing audio stuttering until gameplay hits target framerate.
+- **3D gameplay framerate (~5–6 FPS outdoors, ~13–15 FPS indoors in Eden):** Even with `deko3d` cutting GPU driver overhead (`~250 ms / 2s` indoors, 87% RSX idle), Metropolis outdoors still pushes ~8,700 draw calls / ~450k dynamic Edge vertices per frame, while 6 SPURS SPU threads + PPU saturate Eden's 3 emulated Switch cores. Real Switch hardware testing is next to measure true Tegra X1 throughput without Dynarmic JIT overhead.
+- **Main Menu Start spike & audio stuttering:** Entering the Main Menu has a ~1.3s one-time hitch during Bink (`l00_s00_attr_fmv.gb.bik`) + `level_uncached.psarc` initialization, and 3D gameplay feeds audio slower than real-time at 6–15 FPS, causing audio stuttering until gameplay hits target framerate.
 
 ## Current milestone: deko3d implemented
 

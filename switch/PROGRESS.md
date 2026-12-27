@@ -65,7 +65,12 @@ This document tracks all milestones and technical changes for the Nintendo Switc
 - **RSX FIFO & SPU runtime speedups:** Added `rsx_sw_vdata_one` and restored `NV4097_SET_ZSTENCIL_CLEAR_VALUE` / `NV4097_SET_COLOR_CLEAR_VALUE` / `NV4097_CLEAR_SURFACE` in `rsx_sw_fast_one`, `shader_dirty` tracking for `SET_TRANSFORM_PROGRAM` / `SET_TRANSFORM_BRANCH_BITS`, and `g_spu_fast_fp` in `spu__nv_rz_fin`.
 - **Verified in Eden v0.2.1:** 3D Metropolis renders cleanly at **~6 FPS outdoors / ~13–15 FPS indoors** (up ~4x from ~1.5 FPS on OpenGL), Game Options runs smoothly, and the Pause Menu hits a locked **60 FPS (16.68 ms)**.
 
-## Milestone 6 — Phase 2 CPU, GPU Vertex & Audio Timing Optimization (Next Up)
-- Compile remaining `-O1` PPU chunks (`ppu_recomp_000..003.cpp`) at `-O2` to address the `t1` + SPURS main-thread limit (`~57–90 ms/frame`).
-- Offload dynamic Edge Geometry vertex decoding (`~450k verts/frame`, `~40 ms/frame`) from CPU packing to native GPU vertex formats / compute or shader byte-swap.
-- Eliminate the ~1.3s Start-button hitch on Main Menu and stabilize 3D gameplay audio timing.
+## Milestone 6 — Phase 2 CPU, GPU Vertex & Audio Timing Optimization (In Progress)
+- `switch/rsx_deko_backend.c`:
+  - Removed redundant `s_last_vp_c` `memcmp` + double `memcpy` on VP constant uploads (~32% faster `vp_c` upload, cutting `total_fifo_ms` indoors from `280 ms` to `250 ms`).
+  - Removed per-vertex `__builtin_prefetch` (`PRFM`) overhead in `dk_emit_verts_packed` and added ARM64 NEON `vrev32q_u8` fast path for `float3` attributes (`Position`/`Normal`/`Tangent`).
+- `ref/ps3recomp/runtime/syscalls/sys_fs.c`: Disabled `fmv_skip_active()` by default on `#ifdef __SWITCH__` (prevents 512 MB guest RAM scans on Start button presses; opt-in via `TOD_FMV_SKIP=1`).
+- **Next up:**
+  - Offload dynamic Edge Geometry vertex decoding (`~450k verts/frame`, `~38–40 ms/frame`) from CPU `float4` expansion to native compact GPU vertex formats.
+  - Profile & optimize hot SPURS SPU workloads (`1067A000` audio synth + `10678F80` graphics) and benchmark on real Nintendo Switch hardware without Eden's Dynarmic JIT overhead.
+  - Stabilize 3D gameplay audio timing and reduce the ~1.3s Main Menu Bink/PSARC init hitch.

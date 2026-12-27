@@ -2330,15 +2330,12 @@ static void dk_submit_real_gpu(const rsx_state* st, u32 prim,
     s_dk.prof_t_sh += (tk_cnst - tk0);
 
     /* VPConst: vp_posscale (16B) + vp_posoffset (16B) + vp_c[vp_max_c] */
-    static float s_last_vp_c[512][4];
     const float z_scale = (st->viewport_scale[2] != 0.0f) ? st->viewport_scale[2] : 1.0f;
     const float z_off   = (st->viewport_scale[2] != 0.0f) ? st->viewport_offset[2] : 0.0f;
     if (s_dk.last_vp_gpu && vp_max_c <= s_dk.last_vp_max_c &&
         z_scale == s_dk.last_z_scale && z_off == s_dk.last_z_off &&
-        (st->vp_const_gen == s_dk.last_vp_gen ||
-         memcmp(s_last_vp_c, st->vertex_constants, (size_t)vp_max_c * 16u) == 0)) {
+        st->vp_const_gen == s_dk.last_vp_gen) {
         /* Already bound on DkStage_Vertex slot 0 since last_vp_gpu != 0. */
-        s_dk.last_vp_gen = st->vp_const_gen;
     } else {
         u32 vp_bytes = (32u + vp_max_c * 16u + 255u) & ~255u;
         s_dk.prof_vp_kb += (vp_bytes >> 10);
@@ -2348,7 +2345,6 @@ static void dk_submit_real_gpu(const rsx_state* st, u32 prim,
         vp_f[0] = 1.0f; vp_f[1] = 1.0f; vp_f[2] = z_scale; vp_f[3] = 1.0f;
         vp_f[4] = 0.0f; vp_f[5] = 0.0f; vp_f[6] = z_off;   vp_f[7] = 0.0f;
         memcpy(vp_f + 8, st->vertex_constants, (size_t)vp_max_c * 16u);
-        memcpy(s_last_vp_c, st->vertex_constants, (size_t)vp_max_c * 16u);
         dkCmdBufBindUniformBuffer(s_dk.cmdbuf, DkStage_Vertex, 0, vp_gpu, vp_bytes);
         s_dk.last_vp_gen = st->vp_const_gen;
         s_dk.last_vp_max_c = vp_max_c;
@@ -3086,7 +3082,14 @@ static void dk_emit_verts_packed(const rsx_state* st, const DekoAttrFetchCtx* ct
         if (tp == 2u && n == 3u) {
             const float d3 = def[3];
             for (u32 i = 0; i < span; i++, p += str, dst += v_stride) {
-                __builtin_prefetch(p + str * 4u, 0, 0);
+#ifdef __aarch64__
+                if (i + 1u < span || str >= 16u) {
+                    uint8x16_t raw = vld1q_u8(p);
+                    vst1q_u8(dst, vrev32q_u8(raw));
+                    ((float*)dst)[3] = d3;
+                    continue;
+                }
+#endif
                 u32 v0, v1, v2;
                 memcpy(&v0, p + 0u, 4); memcpy(&v1, p + 4u, 4); memcpy(&v2, p + 8u, 4);
                 u32* dw = (u32*)dst;
@@ -3097,7 +3100,6 @@ static void dk_emit_verts_packed(const rsx_state* st, const DekoAttrFetchCtx* ct
             }
         } else if (tp == 2u && n == 4u) {
             for (u32 i = 0; i < span; i++, p += str, dst += v_stride) {
-                __builtin_prefetch(p + str * 4u, 0, 0);
 #ifdef __aarch64__
                 uint8x16_t raw = vld1q_u8(p);
                 vst1q_u8(dst, vrev32q_u8(raw));
@@ -3112,7 +3114,6 @@ static void dk_emit_verts_packed(const rsx_state* st, const DekoAttrFetchCtx* ct
         } else if (tp == 2u && n == 2u) {
             const float d2 = def[2], d3 = def[3];
             for (u32 i = 0; i < span; i++, p += str, dst += v_stride) {
-                __builtin_prefetch(p + str * 4u, 0, 0);
                 u32 v0, v1;
                 memcpy(&v0, p + 0u, 4); memcpy(&v1, p + 4u, 4);
                 u32* dw = (u32*)dst;
@@ -3122,7 +3123,6 @@ static void dk_emit_verts_packed(const rsx_state* st, const DekoAttrFetchCtx* ct
         } else if (tp == 3u && n == 2u) {
             const float d2 = def[2], d3 = def[3];
             for (u32 i = 0; i < span; i++, p += str, dst += v_stride) {
-                __builtin_prefetch(p + str * 4u, 0, 0);
 #ifdef __aarch64__
                 u32 raw4; memcpy(&raw4, p, 4);
                 uint16x4_t hv = vreinterpret_u16_u8(vrev16_u8(vreinterpret_u8_u32(vdup_n_u32(raw4))));
@@ -3140,7 +3140,6 @@ static void dk_emit_verts_packed(const rsx_state* st, const DekoAttrFetchCtx* ct
         } else if (tp == 3u && n == 3u) {
             const float d3 = def[3];
             for (u32 i = 0; i < span; i++, p += str, dst += v_stride) {
-                __builtin_prefetch(p + str * 4u, 0, 0);
 #ifdef __aarch64__
                 u64 raw8 = 0; memcpy(&raw8, p, 6);
                 uint8x8_t raw = vreinterpret_u8_u64(vdup_n_u64(raw8));
