@@ -78,6 +78,3 @@ This document tracks all milestones and technical changes for the Nintendo Switc
 ## Milestone 7 — Quality-of-Life & Visual Enhancements (Planned)
 - **Internal Resolution Scaling (1080p Docked OC option):** Add a menu/config toggle to scale RSX render targets, viewports, and scissors (e.g., `1.0x` 720p Handheld / `1.5x` 1080p Docked with Switch OC) while keeping UI/HUD and shadow maps aligned — leverages unused Tegra X1 GPU headroom without adding CPU/SPURS load.
 - **Difficulty Selector:** Port upstream `ratchet-tod-recomp`'s difficulty changer so players aren't locked to the hardest default difficulty.
-
-## Milestone ? — ???
-- *Once Tools of Destruction runs smoothly, we'll be heading down a colder slope. Bring your snowboard for some Deadly Descents.*
