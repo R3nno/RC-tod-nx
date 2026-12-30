@@ -15,6 +15,7 @@
     <img src="https://img.shields.io/badge/pause%20menu-60%20FPS-22c55e?style=flat-square" alt="Pause Menu 60 FPS" />
     <img src="https://img.shields.io/badge/3D%20gameplay-6--15%20FPS%20(WIP)-f59e0b?style=flat-square" alt="3D Gameplay 6-15 FPS" />
     <a href="https://github.com/R3nno/RC-tod-nx/stargazers"><img src="https://img.shields.io/github/stars/R3nno/RC-tod-nx?style=flat-square" alt="Stars" /></a>
+    <a href="https://starkillervv.github.io/switch-ports-daily/catalogue.html"><img src="https://img.shields.io/badge/Listed%20in-switch--ports--daily-blue?style=flat-square" alt="Listed in switch-ports-daily" /></a>
   </p>
 
   <p>
