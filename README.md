@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> **Project temporarily paused:** Development is on hold until my Nintendo Switch comes back from repair so I can test and optimize directly on real hardware. The port is not abandoned — work will resume once the console is back.
+> **Project temporarily paused:** Development is on hold until my Nintendo Switch comes back from repair so I can test and optimize directly on real hardware. The port is not abandoned, work will resume once the console is back.
 
 <div align="center">
   <img src="assets/logo.png" alt="RC-tod-nx Logo" width="128" />
